@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "LjkTemplate": {
+      "title": "LjkTemplate",
+      "description": "Template Lembar Jawaban Komputer (LJK) beserta tata letak dan kunci jawaban.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik template (guru).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Nama template LJK.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subject": {
+          "type": "string",
+          "description": "Mata pelajaran.",
+          "maxLength": 100
+        },
+        "className": {
+          "type": "string",
+          "description": "Kelas sasaran.",
+          "maxLength": 60
+        },
+        "sourceType": {
+          "type": "string",
+          "description": "Metode pembuatan template.",
+          "enum": ["builder", "upload", "scan"],
+          "maxLength": 20
+        },
+        "sourceFormat": {
+          "type": "string",
+          "description": "Format asal template.",
+          "enum": ["custom", "image", "pdf", "word", "excel", "camera"],
+          "maxLength": 20
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Jumlah total butir soal (1-200)."
+        },
+        "optionsCount": {
+          "type": "integer",
+          "description": "Jumlah opsi jawaban per soal (2-26, A-Z)."
+        },
+        "passingGrade": {
+          "type": "number",
+          "description": "Batas KKM (0-100)."
+        },
+        "layoutBlocks": {
+          "type": "array",
+          "description": "Daftar blok tata letak drag-and-drop LJK (maksimal 60 blok)."
+        },
+        "answerKey": {
+          "type": "array",
+          "description": "Daftar kunci jawaban per nomor soal (maksimal 200 butir)."
+        },
+        "status": {
+          "type": "string",
+          "description": "Status template.",
+          "enum": ["draft", "active"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan di server."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "subject",
+        "className",
+        "sourceType",
+        "sourceFormat",
+        "totalQuestions",
+        "optionsCount",
+        "passingGrade",
+        "layoutBlocks",
+        "answerKey",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScanResult": {
+      "title": "ScanResult",
+      "description": "Hasil pemindaian dan penilaian lembar jawaban siswa.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID guru pemilik hasil scan.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "templateId": {
+          "type": "string",
+          "description": "ID template LJK acuan.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "templateName": {
+          "type": "string",
+          "description": "Nama template acuan.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "studentName": {
+          "type": "string",
+          "description": "Nama lengkap siswa.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "studentNumber": {
+          "type": "string",
+          "description": "Nomor peserta ujian siswa.",
+          "maxLength": 40
+        },
+        "className": {
+          "type": "string",
+          "description": "Kelas siswa.",
+          "maxLength": 60
+        },
+        "subject": {
+          "type": "string",
+          "description": "Mata pelajaran.",
+          "maxLength": 100
+        },
+        "examDate": {
+          "type": "string",
+          "description": "Tanggal ujian.",
+          "maxLength": 40
+        },
+        "birthDate": {
+          "type": "string",
+          "description": "Tanggal lahir siswa.",
+          "maxLength": 40
+        },
+        "scanSource": {
+          "type": "string",
+          "description": "Sumber pemindaian.",
+          "enum": ["camera_auto", "camera_manual", "upload"],
+          "maxLength": 20
+        },
+        "answers": {
+          "type": "array",
+          "description": "Daftar rincian jawaban per nomor soal (maksimal 200)."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Jumlah jawaban benar."
+        },
+        "wrongCount": {
+          "type": "integer",
+          "description": "Jumlah jawaban salah."
+        },
+        "blankCount": {
+          "type": "integer",
+          "description": "Jumlah soal tidak dijawab."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Jumlah total soal."
+        },
+        "score": {
+          "type": "number",
+          "description": "Nilai akhir siswa hasil konversi terhadap Nilai Maksimal (0-10000)."
+        },
+        "passed": {
+          "type": "boolean",
+          "description": "Status ketuntasan KKM."
+        },
+        "performanceSummary": {
+          "type": "string",
+          "description": "Ringkasan performa individu bagi guru.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencatatan di server."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan di server."
+        }
+      },
+      "required": [
+        "ownerId",
+        "templateId",
+        "templateName",
+        "studentName",
+        "studentNumber",
+        "className",
+        "subject",
+        "examDate",
+        "birthDate",
+        "scanSource",
+        "answers",
+        "correctCount",
+        "wrongCount",
+        "blankCount",
+        "totalQuestions",
+        "score",
+        "passed",
+        "performanceSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/ljkTemplates/{templateId}": {
+      "schema": {
+        "$ref": "#/entities/LjkTemplate"
+      },
+      "description": "Koleksi template LJK beserta tata letak dan kunci jawaban milik guru."
+    },
+    "/scanResults/{scanId}": {
+      "schema": {
+        "$ref": "#/entities/ScanResult"
+      },
+      "description": "Koleksi hasil scan lembar jawaban siswa yang telah dinilai."
+    }
+  }
+}

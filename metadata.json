@@ -1,0 +1,6 @@
+{
+  "name": "LJK Scanner Studio",
+  "description": "Aplikasi pemindai Lembar Jawaban Komputer (LJK), perancang template drag-and-drop, penilaian otomatis, serta analisis butir soal dan performa siswa.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

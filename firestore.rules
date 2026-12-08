@@ -1,0 +1,149 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidLjkTemplate(data) {
+      return data.keys().hasAll([
+        'ownerId', 'name', 'subject', 'className', 'sourceType', 'sourceFormat',
+        'totalQuestions', 'optionsCount', 'passingGrade', 'layoutBlocks',
+        'answerKey', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'name', 'subject', 'className', 'sourceType', 'sourceFormat',
+        'totalQuestions', 'optionsCount', 'passingGrade', 'layoutBlocks',
+        'answerKey', 'status', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.subject is string && data.subject.size() <= 100
+      && data.className is string && data.className.size() <= 60
+      && data.sourceType is string && data.sourceType in ['builder', 'upload', 'scan']
+      && data.sourceFormat is string && data.sourceFormat in ['custom', 'image', 'pdf', 'word', 'excel', 'camera']
+      && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 200
+      && data.optionsCount is int && data.optionsCount >= 2 && data.optionsCount <= 26
+      && data.passingGrade is number && data.passingGrade >= 0 && data.passingGrade <= 100
+      && data.layoutBlocks is list && data.layoutBlocks.size() <= 60
+      && (data.layoutBlocks.size() == 0 || data.layoutBlocks[0] is map)
+      && data.answerKey is list && data.answerKey.size() >= 1 && data.answerKey.size() <= 200
+      && data.answerKey[0] is map
+      && data.status is string && data.status in ['draft', 'active']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidScanResult(data) {
+      return data.keys().hasAll([
+        'ownerId', 'templateId', 'templateName', 'studentName', 'studentNumber',
+        'className', 'subject', 'examDate', 'birthDate', 'scanSource', 'answers',
+        'correctCount', 'wrongCount', 'blankCount', 'totalQuestions', 'score',
+        'passed', 'performanceSummary', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'templateId', 'templateName', 'studentName', 'studentNumber',
+        'className', 'subject', 'examDate', 'birthDate', 'scanSource', 'answers',
+        'correctCount', 'wrongCount', 'blankCount', 'totalQuestions', 'score',
+        'passed', 'performanceSummary', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && isValidId(data.templateId)
+      && data.templateName is string && data.templateName.size() >= 1 && data.templateName.size() <= 120
+      && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+      && data.studentNumber is string && data.studentNumber.size() <= 40
+      && data.className is string && data.className.size() <= 60
+      && data.subject is string && data.subject.size() <= 100
+      && data.examDate is string && data.examDate.size() <= 40
+      && data.birthDate is string && data.birthDate.size() <= 40
+      && data.scanSource is string && data.scanSource in ['camera_auto', 'camera_manual', 'upload']
+      && data.answers is list && data.answers.size() >= 1 && data.answers.size() <= 200
+      && data.answers[0] is map
+      && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 200
+      && data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 200
+      && data.blankCount is int && data.blankCount >= 0 && data.blankCount <= 200
+      && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 200
+      && data.score is number && data.score >= 0 && data.score <= 10000
+      && data.passed is bool
+      && data.performanceSummary is string && data.performanceSummary.size() <= 500
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    match /ljkTemplates/{templateId} {
+      allow get: if isVerifiedUser() && isValidId(templateId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(templateId)
+        && isValidLjkTemplate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(templateId)
+        && isValidLjkTemplate(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'subject', 'className', 'totalQuestions', 'optionsCount',
+            'passingGrade', 'layoutBlocks', 'answerKey', 'status', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'answerKey', 'totalQuestions', 'status', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedUser() && isValidId(templateId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /scanResults/{scanId} {
+      allow get: if isVerifiedUser() && isValidId(scanId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(scanId)
+        && isValidScanResult(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/ljkTemplates/$(incoming().templateId))
+        && get(/databases/$(database)/documents/ljkTemplates/$(incoming().templateId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(scanId)
+        && isValidScanResult(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().templateId == existing().templateId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentName', 'studentNumber', 'className', 'subject', 'examDate',
+          'birthDate', 'answers', 'correctCount', 'wrongCount', 'blankCount',
+          'score', 'passed', 'performanceSummary', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(scanId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}
