@@ -16,8 +16,10 @@ import {
   QUESTION_TYPES,
   type AnswerKeyItem,
   type LjkTemplate,
+  type QuestionNumberingMode,
   type QuestionType,
 } from '../types/ljk';
+import { countMcmaKeyOptions, parseMcmaLetters } from '../utils/scoring';
 import { SubMenuNavButtons } from './SubMenuNavButtons';
 
 interface AnswerKeyEditorProps {
@@ -34,6 +36,7 @@ interface AnswerKeyEditorProps {
       semester?: string;
       year?: string;
       passingGrade?: number;
+      numberingMode?: QuestionNumberingMode;
     }
   ) => Promise<void>;
   onReturnPrevious: () => void;
@@ -148,12 +151,19 @@ function buildInitialAllocations(template: LjkTemplate, isNewDirect = false): Qu
   const hasSavedAnswers = keySlice.some((k) => Boolean(k.answer?.trim()));
   const groups: QuestionAllocation[] = [];
 
-  keySlice.forEach((item) => {
+  keySlice.forEach((item, idx) => {
     const t = normalizeLegacyType(item.type || 'PG');
     const opts = defaultOptionsForType(t, item.optionsCount || baseOpts);
     const pts = Math.max(0.5, Number(item.points ?? 1) || 1);
     const last = groups[groups.length - 1];
-    if (last && last.type === t && last.optionsCount === opts && last.points === pts) {
+    const restartedAtOne = idx > 0 && Number(item.number) === 1;
+    if (
+      !restartedAtOne &&
+      last &&
+      last.type === t &&
+      last.optionsCount === opts &&
+      last.points === pts
+    ) {
       last.count += 1;
     } else {
       groups.push({
@@ -201,6 +211,9 @@ export function AnswerKeyEditor({
   );
   const [passingGrade, setPassingGrade] = useState<number>(template.passingGrade ?? 75);
   const [maxGrade, setMaxGrade] = useState<number>(initialMeta.maxGrade);
+  const [numberingMode, setNumberingMode] = useState<QuestionNumberingMode>(
+    initialMeta.numberingMode
+  );
 
   const autoLjkName = buildLjkDisplayName({
     subject,
@@ -256,10 +269,7 @@ export function AnswerKeyEditor({
       rows.reduce((sum, r) => {
         const pts = Number(r.points) || 1;
         if (r.type === 'PGK / MCMA') {
-          const cnt = (r.answer || '')
-            .toUpperCase()
-            .split(/[,\s]+/)
-            .filter(Boolean).length;
+          const cnt = countMcmaKeyOptions(r.answer || '');
           return sum + cnt * pts;
         }
         return sum + pts;
@@ -428,7 +438,7 @@ export function AnswerKeyEditor({
     }
 
     const nextRows: AnswerKeyItem[] = [];
-    let qNumber = 1;
+    let globalIndex = 0;
     for (const alloc of validAllocs) {
       const rowOpts = usesMultipleOptions(alloc.type)
         ? Math.max(2, Math.min(26, alloc.optionsCount || defaultTemplateOptions))
@@ -438,21 +448,22 @@ export function AnswerKeyEditor({
       const rowScore = Math.max(0.5, Math.min(100, Number(alloc.points) || 1));
 
       for (let i = 0; i < alloc.count; i++) {
-        const prevRow = rows[qNumber - 1] || template.answerKey[qNumber - 1];
+        const displayNumber = numberingMode === 'mengulang' ? i + 1 : globalIndex + 1;
+        const prevRow = rows[globalIndex] || template.answerKey[globalIndex];
         const prevType = prevRow ? normalizeLegacyType(prevRow.type) : alloc.type;
         const preservedAnswer =
           prevRow && prevType === alloc.type
             ? sanitizeAnswerForType(prevRow.answer, alloc.type, rowOpts || 5)
             : sanitizeAnswerForType(prevRow?.answer || '', alloc.type, rowOpts || 5);
         nextRows.push({
-          number: qNumber,
+          number: displayNumber,
           type: alloc.type,
           answer: preservedAnswer,
           points: rowScore,
           topic: prevRow?.topic || '',
           ...(rowOpts ? { optionsCount: rowOpts } : {}),
         });
-        qNumber += 1;
+        globalIndex += 1;
       }
     }
 
@@ -572,6 +583,7 @@ export function AnswerKeyEditor({
         semester: semester.trim(),
         year: year.trim(),
         passingGrade: Math.max(0, Math.min(100, Number(passingGrade) || 75)),
+        numberingMode,
       });
       setSavedSuccess(true);
       setShowSavedToast(true);
@@ -586,9 +598,9 @@ export function AnswerKeyEditor({
     const rowLetters = getRowOptionLetters(row);
 
     if (row.type === 'PG') {
-      if (rowLetters.length <= 8) {
+      if (rowLetters.length <= 10) {
         return (
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-nowrap whitespace-nowrap">
             {rowLetters.map((ltr) => {
               const active = row.answer === ltr;
               return (
@@ -597,8 +609,8 @@ export function AnswerKeyEditor({
                   type="button"
                   onClick={() => updateRow(idx, { answer: active ? '' : ltr })}
                   className={`${
-                    compact ? 'w-11 h-11' : 'w-9 h-9'
-                  } rounded-full text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                    compact ? 'w-10 h-10' : 'w-9 h-9'
+                  } rounded-full text-xs font-mono font-bold border transition-colors cursor-pointer shrink-0 ${
                     active
                       ? 'bg-[#0284C7] border-[#0284C7] text-white'
                       : 'bg-white border-slate-300 text-slate-700 hover:border-[#0284C7]'
@@ -615,7 +627,7 @@ export function AnswerKeyEditor({
         <select
           value={row.answer}
           onChange={(e) => updateRow(idx, { answer: e.target.value })}
-          className="w-full sm:w-40 px-3 min-h-[42px] rounded-xl border border-slate-200 bg-white text-xs font-mono font-semibold"
+          className="w-40 px-3 min-h-[40px] rounded-xl border border-slate-200 bg-white text-xs font-mono font-semibold whitespace-nowrap shrink-0"
         >
           <option value="">-- Pilih (A–{rowLetters[rowLetters.length - 1]}) --</option>
           {rowLetters.map((ltr) => (
@@ -628,15 +640,10 @@ export function AnswerKeyEditor({
     }
 
     if (row.type === 'PGK / MCMA') {
-      const selectedSet = new Set(
-        (row.answer || '')
-          .toUpperCase()
-          .split(/[,\s]+/)
-          .filter(Boolean)
-      );
+      const selectedSet = new Set(parseMcmaLetters(row.answer || ''));
       return (
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-nowrap whitespace-nowrap">
+          <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
             {rowLetters.map((ltr) => {
               const active = selectedSet.has(ltr);
               return (
@@ -645,8 +652,8 @@ export function AnswerKeyEditor({
                   type="button"
                   onClick={() => toggleMultiOption(idx, ltr)}
                   className={`${
-                    compact ? 'w-11 h-11' : 'w-9 h-9'
-                  } rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                    compact ? 'w-10 h-10' : 'w-9 h-9'
+                  } rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer shrink-0 ${
                     active
                       ? 'bg-indigo-600 border-indigo-600 text-white'
                       : 'bg-white border-slate-300 text-slate-700 hover:border-indigo-500'
@@ -657,24 +664,23 @@ export function AnswerKeyEditor({
               );
             })}
           </div>
-          <p className="text-[11px] text-slate-500">
-            {rowLetters.length} pilihan (A–{rowLetters[rowLetters.length - 1]}) · Skor{' '}
-            {row.points}/jawaban benar · Terpilih:{' '}
-            <strong className="font-mono text-indigo-700">{row.answer || 'Belum dipilih'}</strong>
+          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+            Terpilih:{' '}
+            <strong className="font-mono text-indigo-700">{row.answer || '-'}</strong>
             {selectedSet.size > 0 && (
               <span>
                 {' '}
-                (Maks {Math.round(selectedSet.size * (Number(row.points) || 1) * 10) / 10} poin)
+                (Maks {Math.round(selectedSet.size * (Number(row.points) || 1) * 10) / 10})
               </span>
             )}
-          </p>
+          </span>
         </div>
       );
     }
 
     if (row.type === 'B-S') {
       return (
-        <div className="flex flex-row flex-nowrap items-center gap-2.5">
+        <div className="flex flex-row flex-nowrap items-center gap-2 whitespace-nowrap">
           {[
             {
               code: 'B',
@@ -696,9 +702,7 @@ export function AnswerKeyEditor({
                 type="button"
                 aria-label={opt.aria}
                 onClick={() => updateRow(idx, { answer: active ? '' : opt.code })}
-                className={`${
-                  compact ? 'w-12 h-11' : 'w-11 h-10'
-                } rounded-xl text-sm font-mono font-bold border inline-flex items-center justify-center shrink-0 transition-all active:scale-[0.92] cursor-pointer ${
+                className={`w-10 h-9 rounded-xl text-sm font-mono font-bold border inline-flex items-center justify-center shrink-0 transition-all active:scale-[0.92] cursor-pointer whitespace-nowrap ${
                   active
                     ? opt.activeClass
                     : 'bg-white border-slate-300 text-slate-700 hover:border-slate-400 hover:bg-slate-50'
@@ -714,17 +718,17 @@ export function AnswerKeyEditor({
 
     if (row.type === 'Menjodohkan') {
       return (
-        <div className="space-y-1">
+        <div className="flex items-center gap-2 flex-nowrap whitespace-nowrap">
           <input
             type="text"
             value={row.answer}
             onChange={(e) => updateRow(idx, { answer: e.target.value.slice(0, 120) })}
-            placeholder={`Contoh pasangan (${rowLetters.length} opsi A–${rowLetters[rowLetters.length - 1]}): 1-C, 2-A`}
-            className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 text-xs font-mono focus:outline-none focus:border-[#0284C7]"
+            placeholder={`Contoh (${rowLetters.length} opsi A–${rowLetters[rowLetters.length - 1]}): 1-C, 2-A`}
+            className="w-56 px-3 min-h-[38px] rounded-xl border border-slate-200 text-xs font-mono focus:outline-none focus:border-[#0284C7] shrink-0"
           />
-          <div className="text-[11px] text-slate-500">
-            Menggunakan {rowLetters.length} pilihan jodoh (A–{rowLetters[rowLetters.length - 1]})
-          </div>
+          <span className="text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+            {rowLetters.length} opsi (A–{rowLetters[rowLetters.length - 1]})
+          </span>
         </div>
       );
     }
@@ -732,7 +736,7 @@ export function AnswerKeyEditor({
     if (row.type === 'Uraian Singkat') {
       const words = countWords(row.answer);
       return (
-        <div className="space-y-1">
+        <div className="flex items-center gap-2 flex-nowrap whitespace-nowrap">
           <input
             type="text"
             value={row.answer}
@@ -741,23 +745,23 @@ export function AnswerKeyEditor({
               updateRow(idx, { answer: clamped.slice(0, 100) });
             }}
             placeholder="Ketik jawaban singkat (1–5 kata)"
-            className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#0284C7]"
+            className="w-56 px-3 min-h-[38px] rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#0284C7] shrink-0"
           />
-          <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-            {words}/5 kata (hanya memuat 1 sampai 5 kata)
-          </div>
+          <span className="text-[11px] text-slate-500 font-mono tabular-nums whitespace-nowrap shrink-0">
+            {words}/5 kata
+          </span>
         </div>
       );
     }
 
-    // Esai
+    // Esai (1 baris horizontal)
     return (
-      <textarea
-        rows={2}
+      <input
+        type="text"
         value={row.answer}
         onChange={(e) => updateRow(idx, { answer: e.target.value.slice(0, 300) })}
         placeholder="Tulis kunci jawaban esai atau poin rubrik utama..."
-        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#0284C7]"
+        className="w-64 px-3 min-h-[38px] rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#0284C7] whitespace-nowrap"
       />
     );
   };
@@ -910,19 +914,83 @@ export function AnswerKeyEditor({
 
         {/* Pre-Table Allocation Inputs: Tipe Soal, Jumlah Soal, Jumlah Pilihan Jawaban, Skor Soal, ✓ atau ✕ */}
         <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm sm:text-base font-semibold text-slate-900">
-              Komposisi Soal Kunci Jawaban
-            </h2>
-            <button
-              type="button"
-              onClick={handleAddAllocationRow}
-              disabled={remainingQuota <= 0}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-45 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Tambah Tipe Soal
-            </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                Komposisi Soal Kunci Jawaban
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Pilih mode penomoran soal dan atur tipe soal, jumlah soal, pilihan jawaban, serta skornya.
+              </p>
+            </div>
+          </div>
+
+          {/* Pilihan Penomoran Soal: Berlanjut atau Mengulang */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+            <div className="text-xs font-semibold text-slate-700">
+              Pilihan Penomoran Soal
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setNumberingMode('berlanjut')}
+                className={`text-left p-3 rounded-xl border transition-all cursor-pointer active:scale-[0.99] ${
+                  numberingMode === 'berlanjut'
+                    ? 'border-[#0284C7] bg-sky-50/80 ring-2 ring-[#0284C7]/15'
+                    : 'border-slate-200 bg-white hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-bold text-slate-900">
+                    Berlanjut
+                  </span>
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                      numberingMode === 'berlanjut'
+                        ? 'border-[#0284C7] bg-[#0284C7]'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {numberingMode === 'berlanjut' && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                    )}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-600 leading-snug">
+                  Nomor setiap tipe soal berlanjut (contoh: PG 1–10, PGK 11–15, B-S 16–20).
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setNumberingMode('mengulang')}
+                className={`text-left p-3 rounded-xl border transition-all cursor-pointer active:scale-[0.99] ${
+                  numberingMode === 'mengulang'
+                    ? 'border-[#0284C7] bg-sky-50/80 ring-2 ring-[#0284C7]/15'
+                    : 'border-slate-200 bg-white hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs sm:text-sm font-bold text-slate-900">
+                    Mengulang (Mulai dari No. 1)
+                  </span>
+                  <span
+                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                      numberingMode === 'mengulang'
+                        ? 'border-[#0284C7] bg-[#0284C7]'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {numberingMode === 'mengulang' && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                    )}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-600 leading-snug">
+                  Setiap tipe soal mengulang nomor dari 1 kembali (contoh: PG 1–10, PGK 1–5, B-S 1–5).
+                </p>
+              </button>
+            </div>
           </div>
 
           <div className="space-y-3">
@@ -931,9 +999,9 @@ export function AnswerKeyEditor({
                 .filter((a) => a.id !== alloc.id)
                 .reduce((sum, a) => sum + (Number(a.count) || 0), 0);
               const rowMax = Math.max(0, maxTemplateQuestions - otherUsed);
-              const startNum = runningStart;
+              const startNum = numberingMode === 'mengulang' ? 1 : runningStart;
               const endNum = alloc.count > 0 ? startNum + alloc.count - 1 : startNum;
-              if (alloc.count > 0) {
+              if (alloc.count > 0 && numberingMode === 'berlanjut') {
                 runningStart += alloc.count;
               }
               const hasMultipleChoices = usesMultipleOptions(alloc.type);
@@ -1079,6 +1147,18 @@ export function AnswerKeyEditor({
             })}
           </div>
 
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleAddAllocationRow}
+              disabled={remainingQuota <= 0}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-100 hover:border-slate-400 active:scale-[0.98] disabled:opacity-45 cursor-pointer shrink-0 transition-all"
+            >
+              <Plus className="w-4 h-4" />
+              Tambah Tipe Soal
+            </button>
+          </div>
+
           <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
             <SubMenuNavButtons onBack={onReturnPrevious} onHome={onReturnHome} />
 
@@ -1099,29 +1179,29 @@ export function AnswerKeyEditor({
 
   return (
     <div className="max-w-[1160px] mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-5 sm:space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200/80">
-        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+      <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200/80 overflow-x-auto">
+        <div className="flex items-center gap-3.5 min-w-0 shrink-0">
           <SubMenuNavButtons
             onBack={() => setShowTable(false)}
             onHome={onReturnHome}
           />
 
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 flex-wrap">
+          <div className="min-w-0 whitespace-nowrap">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500 flex-nowrap whitespace-nowrap">
               <button
                 type="button"
                 onClick={onReturnHome}
-                className="font-bold text-[#0284C7] hover:underline cursor-pointer"
+                className="font-bold text-[#0284C7] hover:underline cursor-pointer whitespace-nowrap"
               >
                 KAI LJK SCANNER
               </button>
               <span aria-hidden="true">·</span>
-              <span>Pengisian Kunci Jawaban · {autoLjkName}</span>
+              <span className="whitespace-nowrap">Pengisian Kunci Jawaban · {autoLjkName}</span>
             </div>
-            <h1 className="mt-1 text-xl sm:text-2xl font-bold text-slate-900">
+            <h1 className="mt-1 text-lg sm:text-2xl font-bold text-slate-900 whitespace-nowrap">
               Tabel Tipe Soal, Nomor & Kunci Jawaban
             </h1>
-            <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 flex-wrap">
+            <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 flex-nowrap whitespace-nowrap">
               <span>{subject || 'Umum'}</span>
               {className && (
                 <>
@@ -1139,12 +1219,12 @@ export function AnswerKeyEditor({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+        <div className="flex items-center gap-2.5 flex-nowrap shrink-0">
           <button
             type="button"
             onClick={handleSave}
             disabled={isSaving}
-            className={`inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl text-white text-xs font-semibold active:scale-[0.95] transition-all disabled:opacity-60 cursor-pointer shadow-sm ${
+            className={`inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl text-white text-xs font-semibold active:scale-[0.95] transition-all disabled:opacity-60 cursor-pointer shadow-sm whitespace-nowrap shrink-0 ${
               savedSuccess
                 ? 'bg-[#059669] hover:bg-emerald-700 ring-4 ring-emerald-500/20'
                 : 'bg-[#0284C7] hover:bg-[#0369A1]'
@@ -1167,24 +1247,24 @@ export function AnswerKeyEditor({
       </div>
 
       {errorMsg && (
-        <div className="p-4 rounded-2xl border border-red-200 bg-red-50 text-sm text-red-700">
+        <div className="p-4 rounded-2xl border border-red-200 bg-red-50 text-sm text-red-700 whitespace-nowrap overflow-x-auto">
           {errorMsg}
         </div>
       )}
 
       {savedSuccess && (
-        <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 text-emerald-800 text-sm font-medium">
+        <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50 flex items-center justify-between gap-4 overflow-x-auto whitespace-nowrap">
+          <div className="flex items-center gap-2.5 text-emerald-800 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0">
             <CheckCircle2 className="w-5 h-5 text-[#059669] shrink-0" />
             <span>
-              Template & kunci jawaban tersimpan. Template siap digunakan untuk memindai LJK siswa.
+              Kunci jawaban tersimpan dan siap digunakan untuk memindai LJK siswa.
             </span>
           </div>
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-nowrap shrink-0">
             <button
               type="button"
               onClick={onGoToScan}
-              className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl bg-[#059669] text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl bg-[#059669] text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Camera className="w-3.5 h-3.5" />
               Scan LJK Sekarang
@@ -1202,159 +1282,112 @@ export function AnswerKeyEditor({
         </div>
       )}
 
-      {/* Ringkasan Perhitungan Skor & Konversi Nilai Maksimal */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">Jumlah Soal</div>
-          <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-2xl font-bold text-slate-900">{rows.length}</span>
-            <span className="text-xs text-slate-500">
-              (Kunci terisi {filledCount}/{rows.length})
-            </span>
+      {/* Ringkasan Perhitungan Skor & Konversi Nilai Maksimal (1 Garis Horizontal) */}
+      <div className="overflow-x-auto">
+        <div className="grid grid-cols-3 gap-3 sm:gap-4 min-w-[740px]">
+          <div className="bg-white border border-slate-200/90 rounded-2xl p-4 whitespace-nowrap">
+            <div className="text-xs text-slate-500 whitespace-nowrap">Jumlah Soal</div>
+            <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums whitespace-nowrap">
+              <span className="text-2xl font-bold text-slate-900">{rows.length}</span>
+              <span className="text-xs text-slate-500 whitespace-nowrap">
+                (Terisi {filledCount}/{rows.length})
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">Skor Maksimal (Otomatis)</div>
-          <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-2xl font-bold text-[#059669]">{totalTableMaxScore}</span>
-            <span className="text-xs text-slate-500">poin</span>
+          <div className="bg-white border border-slate-200/90 rounded-2xl p-4 whitespace-nowrap">
+            <div className="text-xs text-slate-500 whitespace-nowrap">Skor Maksimal (Otomatis)</div>
+            <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums whitespace-nowrap">
+              <span className="text-2xl font-bold text-[#059669]">{totalTableMaxScore}</span>
+              <span className="text-xs text-slate-500">poin</span>
+              <span className="text-[11px] text-slate-400">· MCMA: benar × skor</span>
+            </div>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            MCMA dihitung dari jumlah jawaban benar × skor jawaban
-          </div>
-        </div>
 
-        <div className="bg-white border border-sky-200 rounded-2xl p-4 space-y-1.5">
-          <label
-            htmlFor="nilai-maksimal-input"
-            className="block text-xs font-semibold text-[#0284C7]"
-          >
-            Nilai Maksimal (Konversi Nilai)
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              id="nilai-maksimal-input"
-              type="number"
-              min={1}
-              max={10000}
-              step={1}
-              value={maxGrade || ''}
-              onChange={(e) => {
-                setSavedSuccess(false);
-                const val = Number(e.target.value);
-                setMaxGrade(Number.isFinite(val) ? Math.max(0, Math.min(10000, val)) : 100);
-              }}
-              className="w-28 px-3 min-h-[42px] rounded-xl border border-sky-300 bg-sky-50/40 text-lg font-bold font-mono tabular-nums text-slate-900 focus:outline-none focus:border-[#0284C7]"
-            />
-            <span className="text-[11px] text-slate-600 leading-snug">
-              Konversi:{' '}
-              <strong className="font-mono">
+          <div className="bg-white border border-sky-200 rounded-2xl p-4 space-y-1.5 whitespace-nowrap">
+            <label
+              htmlFor="nilai-maksimal-input"
+              className="block text-xs font-semibold text-[#0284C7] whitespace-nowrap"
+            >
+              Nilai Maksimal (Konversi Nilai)
+            </label>
+            <div className="flex items-center gap-2 flex-nowrap whitespace-nowrap">
+              <input
+                id="nilai-maksimal-input"
+                type="number"
+                min={1}
+                max={10000}
+                step={1}
+                value={maxGrade || ''}
+                onChange={(e) => {
+                  setSavedSuccess(false);
+                  const val = Number(e.target.value);
+                  setMaxGrade(Number.isFinite(val) ? Math.max(0, Math.min(10000, val)) : 100);
+                }}
+                className="w-24 px-3 min-h-[40px] rounded-xl border border-sky-300 bg-sky-50/40 text-base font-bold font-mono tabular-nums text-slate-900 focus:outline-none focus:border-[#0284C7] shrink-0"
+              />
+              <span className="text-[11px] text-slate-600 whitespace-nowrap">
                 (Skor ÷ {totalTableMaxScore || 1}) × {maxGrade || 100}
-              </strong>
-            </span>
+              </span>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Quick Batch Paste Bar */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="text-xs text-slate-600">
-          <span className="font-semibold text-slate-800">Isi Cepat (PG / PGK / B-S):</span> Ketik urutan huruf (misal <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">ABCD</code> atau pisah spasi untuk PGK <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">A AC B S</code>).
+      {/* Quick Batch Paste Bar (1 Garis Horizontal) */}
+      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 flex items-center justify-between gap-3 overflow-x-auto whitespace-nowrap">
+        <div className="text-xs text-slate-600 whitespace-nowrap shrink-0">
+          <span className="font-semibold text-slate-800">Isi Cepat (PG / PGK / B-S):</span> Ketik urutan huruf (misal <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">ABCD</code> / <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">A AC B S</code>).
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 flex-nowrap shrink-0">
           <input
             type="text"
             value={quickString}
             onChange={(e) => setQuickString(e.target.value.toUpperCase())}
             placeholder="ABCD atau A AC B..."
-            className="px-3 min-h-[44px] rounded-xl border border-slate-200 text-xs font-mono uppercase flex-1 sm:w-52 focus:outline-none focus:border-[#0284C7]"
+            className="px-3 min-h-[42px] rounded-xl border border-slate-200 text-xs font-mono uppercase w-48 focus:outline-none focus:border-[#0284C7] shrink-0"
           />
           <button
             type="button"
             onClick={applyQuickString}
-            className="px-4 min-h-[44px] rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            className="px-4 min-h-[42px] rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
           >
             Terapkan
           </button>
         </div>
       </div>
 
-      {/* Mobile Card List (< md) */}
-      <div className="md:hidden space-y-3">
-        {rows.map((row, idx) => (
-          <div
-            key={row.number}
-            className="bg-white border border-slate-200/90 rounded-2xl p-4 space-y-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 flex-1 min-w-0">
-                <span className="w-8 h-8 rounded-lg bg-slate-100 text-slate-900 font-mono tabular-nums text-xs font-bold flex items-center justify-center shrink-0">
-                  {row.number}
-                </span>
-                <select
-                  value={row.type}
-                  onChange={(e) => handleTypeChange(idx, e.target.value as QuestionType)}
-                  className="flex-1 min-w-0 px-2.5 min-h-[40px] rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700"
-                >
-                  {QUESTION_TYPES.map((qt) => (
-                    <option key={qt.value} value={qt.value}>
-                      {qt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <span className="text-[11px] text-slate-500">
-                  {row.type === 'PGK / MCMA' ? 'Skor Jwb' : 'Skor'}
-                </span>
-                <input
-                  type="number"
-                  min={0.5}
-                  max={100}
-                  step={0.5}
-                  value={row.points}
-                  onChange={(e) =>
-                    updateRow(idx, { points: Math.max(0.5, Number(e.target.value) || 1) })
-                  }
-                  className="w-14 px-2 min-h-[40px] rounded-xl border border-slate-200 text-xs font-mono tabular-nums text-center"
-                />
-              </div>
-            </div>
-
-            {renderAnswerInput(row, idx, true)}
-          </div>
-        ))}
-      </div>
-
-      {/* Desktop Table (md+) */}
-      <div className="hidden md:block bg-white border border-slate-200 rounded-2xl overflow-hidden">
+      {/* Single-Line Horizontal Table (All Viewports, No Wrap) */}
+      <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full min-w-max text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <th className="py-3 px-4 w-20">Nomor</th>
-                <th className="py-3 px-4 w-52">Tipe Soal</th>
-                <th className="py-3 px-4">Kunci Jawaban</th>
-                <th className="py-3 px-4 w-32">
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 whitespace-nowrap">
+                <th className="py-3 px-4 whitespace-nowrap">Nomor</th>
+                <th className="py-3 px-4 whitespace-nowrap">Tipe Soal</th>
+                <th className="py-3 px-4 whitespace-nowrap">Kunci Jawaban</th>
+                <th className="py-3 px-4 whitespace-nowrap">
                   {rows.every((r) => r.type === 'PGK / MCMA')
                     ? 'Skor Jawaban'
                     : 'Skor Soal / Jawaban'}
                 </th>
-                <th className="py-3 px-4 w-48">Topik / Materi</th>
+                <th className="py-3 px-4 whitespace-nowrap">Topik / Materi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {rows.map((row, idx) => (
-                <tr key={row.number} className="hover:bg-slate-50/70 align-top">
-                  <td className="py-3 px-4 font-mono tabular-nums font-semibold text-slate-800">
+                <tr
+                  key={`${idx}-${row.number}-${row.type}`}
+                  className="hover:bg-slate-50/70 align-middle whitespace-nowrap"
+                >
+                  <td className="py-2.5 px-4 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
                     {row.number}
                   </td>
-                  <td className="py-2.5 px-4">
+                  <td className="py-2.5 px-4 whitespace-nowrap">
                     <select
                       value={row.type}
                       onChange={(e) => handleTypeChange(idx, e.target.value as QuestionType)}
-                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 focus:outline-none focus:border-[#0284C7]"
+                      className="min-w-[175px] px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 focus:outline-none focus:border-[#0284C7] whitespace-nowrap"
                     >
                       {QUESTION_TYPES.map((qt) => (
                         <option key={qt.value} value={qt.value}>
@@ -1363,8 +1396,10 @@ export function AnswerKeyEditor({
                       ))}
                     </select>
                   </td>
-                  <td className="py-2.5 px-4">{renderAnswerInput(row, idx, false)}</td>
-                  <td className="py-2.5 px-4">
+                  <td className="py-2.5 px-4 whitespace-nowrap">
+                    {renderAnswerInput(row, idx, false)}
+                  </td>
+                  <td className="py-2.5 px-4 whitespace-nowrap">
                     <input
                       type="number"
                       min={0.5}
@@ -1374,17 +1409,17 @@ export function AnswerKeyEditor({
                       onChange={(e) =>
                         updateRow(idx, { points: Math.max(0.5, Number(e.target.value) || 1) })
                       }
-                      className="w-20 px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-mono tabular-nums"
+                      className="w-20 px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-mono tabular-nums whitespace-nowrap"
                     />
                   </td>
-                  <td className="py-2.5 px-4">
+                  <td className="py-2.5 px-4 whitespace-nowrap">
                     <input
                       type="text"
                       value={row.topic}
                       onChange={(e) => updateRow(idx, { topic: e.target.value })}
                       maxLength={80}
                       placeholder="Misal: Aljabar"
-                      className="w-full px-2.5 py-2 rounded-lg border border-slate-200 text-xs"
+                      className="w-44 px-2.5 py-2 rounded-lg border border-slate-200 text-xs whitespace-nowrap"
                     />
                   </td>
                 </tr>
@@ -1395,7 +1430,7 @@ export function AnswerKeyEditor({
       </div>
 
       {/* Bottom Action Bar */}
-      <div className="flex items-center justify-between gap-3 pt-2">
+      <div className="flex items-center justify-between gap-3 pt-2 flex-nowrap whitespace-nowrap">
         <SubMenuNavButtons
           onBack={() => setShowTable(false)}
           onHome={onReturnHome}
@@ -1405,7 +1440,7 @@ export function AnswerKeyEditor({
           type="button"
           onClick={handleSave}
           disabled={isSaving}
-          className={`inline-flex items-center justify-center gap-2 px-5 min-h-[48px] rounded-xl text-white text-sm font-semibold active:scale-[0.95] transition-all disabled:opacity-60 cursor-pointer shadow-sm ${
+          className={`inline-flex items-center justify-center gap-2 px-5 min-h-[48px] rounded-xl text-white text-xs sm:text-sm font-semibold active:scale-[0.95] transition-all disabled:opacity-60 cursor-pointer shadow-sm whitespace-nowrap shrink-0 ${
             savedSuccess
               ? 'bg-[#059669] hover:bg-emerald-700 ring-4 ring-emerald-500/20'
               : 'bg-[#0284C7] hover:bg-[#0369A1]'

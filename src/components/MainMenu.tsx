@@ -48,7 +48,7 @@ export function MainMenu({
     {
       id: 'scan-ljk',
       title: 'SCAN LJK',
-      subtitle: 'Kamera pemindai otomatis & simpan nilai ke database',
+      subtitle: 'Kamera pemindai & simpan nilai ke database perangkat',
       cta: 'MULAI PEMINDAIAN',
       icon: Camera,
       cardClass:
@@ -62,7 +62,7 @@ export function MainMenu({
     {
       id: 'ekspor-hasil',
       title: 'EKSPOR HASIL SCAN',
-      subtitle: 'Unduh Excel otomatis, analisis butir soal & grafik tren',
+      subtitle: 'Lihat grafik tren, analisis butir soal & unduh hasil Excel',
       cta: 'EKSPOR & ANALISIS',
       icon: FileSpreadsheet,
       cardClass:
@@ -76,7 +76,7 @@ export function MainMenu({
     {
       id: 'hapus-data',
       title: 'HAPUS DATA',
-      subtitle: 'Hapus permanen data server dengan konfirmasi keamanan',
+      subtitle: 'Hapus permanen data perangkat dengan konfirmasi keamanan',
       cta: 'BUKA PENGHAPUSAN',
       icon: Trash2,
       cardClass:

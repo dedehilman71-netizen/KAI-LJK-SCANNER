@@ -17,6 +17,8 @@ export type QuestionType =
   | 'Uraian Singkat'
   | 'Esai';
 
+export type QuestionNumberingMode = 'berlanjut' | 'mengulang';
+
 export const QUESTION_TYPES: Array<{ value: QuestionType; label: string; hint: string }> = [
   { value: 'PG', label: 'PG (Pilihan Ganda)', hint: '1 jawaban benar (misal: A)' },
   { value: 'PGK / MCMA', label: 'PGK / MCMA', hint: 'Jawaban bisa lebih dari 1 (misal: A,C,D)' },
@@ -123,6 +125,7 @@ export interface LayoutBlock {
     scanElements?: ScanElementKey[];
     semester?: string;
     year?: string;
+    numberingMode?: QuestionNumberingMode;
   };
 }
 
@@ -155,10 +158,11 @@ export function getTemplateConfigMeta(template?: { layoutBlocks?: LayoutBlock[] 
   maxGrade: number;
   semester: string;
   year: string;
+  numberingMode: QuestionNumberingMode;
 } {
   const metaBlock = template?.layoutBlocks?.find((b) => b.id === 'cfg_scan_meta');
   const rawElements = metaBlock?.config?.scanElements;
-  const validKeys = new Set<ScanElementKey>(DEFAULT_SCAN_ELEMENTS);
+  const validKeys = new Set<ScanElementKey>(SCAN_ELEMENT_OPTIONS.map((o) => o.key));
   const scanElements =
     Array.isArray(rawElements) && rawElements.length > 0
       ? rawElements.filter((k): k is ScanElementKey => validKeys.has(k))
@@ -166,11 +170,15 @@ export function getTemplateConfigMeta(template?: { layoutBlocks?: LayoutBlock[] 
   const rawMax = Number(metaBlock?.config?.maxGrade);
   const maxGrade =
     Number.isFinite(rawMax) && rawMax > 0 ? Math.min(10000, rawMax) : 100;
+  const rawMode = metaBlock?.config?.numberingMode;
+  const numberingMode: QuestionNumberingMode =
+    rawMode === 'mengulang' ? 'mengulang' : 'berlanjut';
   return {
     scanElements: scanElements.length > 0 ? scanElements : [...DEFAULT_SCAN_ELEMENTS],
     maxGrade,
     semester: String(metaBlock?.config?.semester || '').trim(),
     year: String(metaBlock?.config?.year || '').trim(),
+    numberingMode,
   };
 }
 
@@ -181,6 +189,7 @@ export function applyTemplateConfigMeta(
     maxGrade?: number;
     semester?: string;
     year?: string;
+    numberingMode?: QuestionNumberingMode;
   }
 ): LayoutBlock[] {
   const existing = blocks.find((b) => b.id === 'cfg_scan_meta');
@@ -197,6 +206,10 @@ export function applyTemplateConfigMeta(
     meta.semester !== undefined ? meta.semester.trim().slice(0, 40) : currentMeta.semester;
   const nextYear =
     meta.year !== undefined ? meta.year.trim().slice(0, 20) : currentMeta.year;
+  const nextNumberingMode: QuestionNumberingMode =
+    meta.numberingMode === 'mengulang' || meta.numberingMode === 'berlanjut'
+      ? meta.numberingMode
+      : currentMeta.numberingMode;
 
   const metaBlock: LayoutBlock = {
     id: 'cfg_scan_meta',
@@ -212,6 +225,7 @@ export function applyTemplateConfigMeta(
       maxGrade: nextMaxGrade,
       semester: nextSemester,
       year: nextYear,
+      numberingMode: nextNumberingMode,
     },
   };
 
@@ -252,6 +266,10 @@ export interface GradedAnswer {
   correctAnswer: string;
   isCorrect: boolean;
   questionType: string;
+  earnedPoints?: number;
+  maxPoints?: number;
+  matchedCount?: number;
+  keyCount?: number;
 }
 
 export interface ScanResult {
@@ -271,6 +289,8 @@ export interface ScanResult {
   wrongCount: number;
   blankCount: number;
   totalQuestions: number;
+  earnedPoints?: number;
+  maxPoints?: number;
   score: number;
   passed: boolean;
   performanceSummary: string;

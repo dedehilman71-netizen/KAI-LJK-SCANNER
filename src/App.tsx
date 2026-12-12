@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { CheckCircle2, Loader2, LogIn, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, Loader2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { auth, logoutUser, signInWithGoogle } from './firebase';
 import {
@@ -8,8 +8,15 @@ import {
   deleteDataPermanently,
   listScanResults,
   listTemplates,
+  LOCAL_DEVICE_OWNER_ID,
+  saveFullScanResult,
+  saveFullTemplate,
   updateTemplateAnswerKey,
   updateTemplateLayoutBlocks,
+} from './services/localDbService';
+import {
+  listScanResults as listCloudScanResults,
+  listTemplates as listCloudTemplates,
 } from './services/firestoreService';
 import {
   applyTemplateConfigMeta,
@@ -18,12 +25,14 @@ import {
   type AnswerKeyItem,
   type AppView,
   type LjkTemplate,
+  type QuestionNumberingMode,
   type ScanElementKey,
   type ScanResult,
 } from './types/ljk';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TopBar } from './components/TopBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { MainMenu } from './components/MainMenu';
 import { TemplateMenu } from './components/TemplateMenu';
 import { TemplateBuilder } from './components/TemplateBuilder';
@@ -35,15 +44,12 @@ import { AnalyticsExportView } from './components/AnalyticsExportView';
 import { DeleteDataView } from './components/DeleteDataView';
 
 function LjkStudioApp() {
-  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-
   const [currentView, setCurrentView] = useState<AppView>('home');
   const [viewHistory, setViewHistory] = useState<AppView[]>([]);
   const [templates, setTemplates] = useState<LjkTemplate[]>([]);
   const [scans, setScans] = useState<ScanResult[]>([]);
-  const [loadingData, setLoadingData] = useState(false);
+  const [loadingData, setLoadingData] = useState(true);
 
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [editingKeyTemplate, setEditingKeyTemplate] = useState<LjkTemplate | null>(null);
@@ -52,18 +58,20 @@ function LjkStudioApp() {
   const [autoExportOnOpen, setAutoExportOnOpen] = useState(false);
   const [globalSaveToast, setGlobalSaveToast] = useState<string | null>(null);
 
+  const ownerId = user?.uid || LOCAL_DEVICE_OWNER_ID;
+
   useEffect(() => {
     if (!globalSaveToast) return;
     const timer = window.setTimeout(() => setGlobalSaveToast(null), 4000);
     return () => window.clearTimeout(timer);
   }, [globalSaveToast]);
 
-  const fetchUserData = useCallback(async (uid: string) => {
+  const loadLocalDeviceData = useCallback(async () => {
     setLoadingData(true);
     try {
       const [tplList, scanList] = await Promise.all([
-        listTemplates(uid),
-        listScanResults(uid),
+        listTemplates(),
+        listScanResults(),
       ]);
       setTemplates(tplList);
       setScans(scanList);
@@ -77,26 +85,53 @@ function LjkStudioApp() {
   }, []);
 
   useEffect(() => {
+    loadLocalDeviceData();
+  }, [loadLocalDeviceData]);
+
+  useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
-      setAuthReady(true);
-      if (firebaseUser) {
-        fetchUserData(firebaseUser.uid);
-      } else {
-        setTemplates([]);
-        setScans([]);
-        setActiveTemplateId(null);
+      if (firebaseUser && typeof navigator !== 'undefined' && navigator.onLine) {
+        // Optional one-way migration of existing cloud items into the device database if not yet present locally
+        Promise.all([
+          listTemplates(),
+          listScanResults(),
+          listCloudTemplates(firebaseUser.uid).catch(() => []),
+          listCloudScanResults(firebaseUser.uid).catch(() => []),
+        ])
+          .then(async ([localTpls, localScans, cloudTpls, cloudScans]) => {
+            const localTplIds = new Set(localTpls.map((t) => t.id));
+            const localScanIds = new Set(localScans.map((s) => s.id));
+            let imported = false;
+            for (const ct of cloudTpls) {
+              if (!localTplIds.has(ct.id)) {
+                await saveFullTemplate(ct);
+                imported = true;
+              }
+            }
+            for (const cs of cloudScans) {
+              if (!localScanIds.has(cs.id)) {
+                await saveFullScanResult(cs);
+                imported = true;
+              }
+            }
+            if (imported) {
+              await loadLocalDeviceData();
+            }
+          })
+          .catch(() => {
+            // Offline or unavailable cloud access does not block local device usage
+          });
       }
     });
     return unsubscribe;
-  }, [fetchUserData]);
+  }, [loadLocalDeviceData]);
 
   const handleSignIn = async () => {
-    setAuthError(null);
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthError(
+      setGlobalSaveToast(
         err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.'
       );
     }
@@ -133,25 +168,22 @@ function LjkStudioApp() {
     setGlobalSaveToast('Elemen scan berhasil diperbarui!');
   };
 
-  const navigateTo = useCallback(
-    (nextView: AppView) => {
-      if (nextView !== 'analytics_export') {
-        setAutoExportOnOpen(false);
+  const navigateTo = useCallback((nextView: AppView) => {
+    if (nextView !== 'analytics_export') {
+      setAutoExportOnOpen(false);
+    }
+    if (nextView === 'home') {
+      setViewHistory([]);
+      setCurrentView('home');
+      return;
+    }
+    setCurrentView((prev) => {
+      if (prev !== nextView) {
+        setViewHistory((hist) => [...hist.slice(-15), prev]);
       }
-      if (nextView === 'home') {
-        setViewHistory([]);
-        setCurrentView('home');
-        return;
-      }
-      setCurrentView((prev) => {
-        if (prev !== nextView) {
-          setViewHistory((hist) => [...hist.slice(-15), prev]);
-        }
-        return nextView;
-      });
-    },
-    []
-  );
+      return nextView;
+    });
+  }, []);
 
   const handleGoBackPrevious = useCallback(() => {
     setViewHistory((hist) => {
@@ -171,10 +203,10 @@ function LjkStudioApp() {
     setCurrentView('home');
   }, []);
 
-  const handleOpenDirectAnswerKey = (_createFresh = true) => {
+  const handleOpenDirectAnswerKey = () => {
     const draft: LjkTemplate = {
       id: '__new_direct__',
-      ownerId: user?.uid || '',
+      ownerId,
       name:
         templates.length === 0
           ? 'Kunci Jawaban Baru'
@@ -203,7 +235,6 @@ function LjkStudioApp() {
   const handleTemplateCreated = async (
     draft: Omit<LjkTemplate, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
-    if (!user) return;
     const enrichedDraft = {
       ...draft,
       layoutBlocks: applyTemplateConfigMeta(draft.layoutBlocks || [], {
@@ -211,12 +242,12 @@ function LjkStudioApp() {
         maxGrade: 100,
       }),
     };
-    const saved = await createTemplate(user.uid, enrichedDraft);
+    const saved = await createTemplate(ownerId, enrichedDraft);
     setTemplates((prev) => [saved, ...prev]);
     setActiveTemplateId(saved.id);
     setEditingKeyTemplate(saved);
     setEditorSessionKey((k) => k + 1);
-    setGlobalSaveToast(`Konfigurasi "${saved.name}" berhasil disimpan!`);
+    setGlobalSaveToast(`Konfigurasi "${saved.name}" tersimpan di perangkat!`);
     navigateTo('answer_key');
   };
 
@@ -231,6 +262,7 @@ function LjkStudioApp() {
       semester?: string;
       year?: string;
       passingGrade?: number;
+      numberingMode?: QuestionNumberingMode;
     }
   ) => {
     const maxRowOptions = answerKey.reduce(
@@ -240,14 +272,14 @@ function LjkStudioApp() {
     const resolvedOptionsCount = maxRowOptions >= 2 ? Math.min(26, maxRowOptions) : 5;
 
     if (templateId === '__new_direct__') {
-      if (!user) throw new Error('Anda harus masuk terlebih dahulu.');
       const nextBlocks = applyTemplateConfigMeta([], {
         scanElements,
         maxGrade,
         semester: meta?.semester || '',
         year: meta?.year || '',
+        numberingMode: meta?.numberingMode || 'berlanjut',
       });
-      const saved = await createTemplate(user.uid, {
+      const saved = await createTemplate(ownerId, {
         name: meta?.name?.trim() || 'Kunci Jawaban Ujian',
         subject: meta?.subject?.trim() || '',
         className: meta?.className?.trim() || '',
@@ -263,7 +295,7 @@ function LjkStudioApp() {
       setTemplates((prev) => [saved, ...prev]);
       setActiveTemplateId(saved.id);
       setEditingKeyTemplate(saved);
-      setGlobalSaveToast(`Kunci jawaban "${saved.name}" berhasil disimpan!`);
+      setGlobalSaveToast(`Kunci jawaban "${saved.name}" tersimpan di perangkat!`);
       return;
     }
 
@@ -273,6 +305,7 @@ function LjkStudioApp() {
       maxGrade,
       ...(meta?.semester !== undefined ? { semester: meta.semester } : {}),
       ...(meta?.year !== undefined ? { year: meta.year } : {}),
+      ...(meta?.numberingMode !== undefined ? { numberingMode: meta.numberingMode } : {}),
     });
 
     await updateTemplateAnswerKey(templateId, answerKey, 'active', {
@@ -301,7 +334,7 @@ function LjkStudioApp() {
           : t
       )
     );
-    setGlobalSaveToast('Kunci jawaban berhasil disimpan!');
+    setGlobalSaveToast('Kunci jawaban berhasil disimpan di perangkat!');
   };
 
   const handleScanSaved = useCallback((scan: ScanResult) => {
@@ -334,71 +367,20 @@ function LjkStudioApp() {
   };
 
   const handleTriggerExport = () => {
-    setAutoExportOnOpen(true);
+    setAutoExportOnOpen(false);
     navigateTo('analytics_export');
   };
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#F4F6F9] flex items-center justify-center p-6">
-        <div className="flex items-center gap-3 text-sm font-medium text-slate-600">
-          <Loader2 className="w-5 h-5 animate-spin text-[#0284C7]" />
-          Menyiapkan KAI LJK SCANNER...
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col">
-      <TopBar
-        user={user}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-      />
+      <TopBar user={user} onSignIn={handleSignIn} onSignOut={handleSignOut} />
 
-      <main className={`flex-1 ${user ? 'pb-20 md:pb-8' : 'pb-8'}`}>
-        {!user ? (
-          <div className="max-w-[960px] mx-auto px-4 sm:px-6 py-10 sm:py-16">
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-12 max-w-2xl mx-auto space-y-6">
-              <div className="w-12 h-12 rounded-xl bg-sky-50 text-[#0284C7] flex items-center justify-center">
-                <ShieldCheck className="w-6 h-6" />
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-slate-500">
-                  KAI LJK SCANNER · Akses Terverifikasi
-                </p>
-                <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 text-balance">
-                  Masuk untuk Mengelola Template & Pemindaian LJK
-                </h1>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Gunakan akun Google Anda agar setiap template LJK, kunci jawaban, hasil
-                  pemindaian kamera, dan analisis butir soal tersimpan aman di database cloud.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-3 rounded-xl border border-red-200 bg-red-50 text-xs text-red-700">
-                  {authError}
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={handleSignIn}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-6 min-h-[48px] rounded-xl bg-[#0284C7] text-white text-sm font-semibold hover:bg-[#0369A1] active:scale-[0.98] transition-all cursor-pointer"
-              >
-                <LogIn className="w-4 h-4" />
-                Masuk dengan Akun Google
-              </button>
-            </div>
-          </div>
-        ) : loadingData ? (
+      <main className="flex-1 pb-20 md:pb-8">
+        {loadingData ? (
           <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-20 flex items-center justify-center">
             <div className="flex items-center gap-3 text-sm text-slate-600">
               <Loader2 className="w-5 h-5 animate-spin text-[#0284C7]" />
-              Memuat template dan data hasil pemindaian...
+              Memuat database perangkat...
             </div>
           </div>
         ) : (
@@ -479,7 +461,7 @@ function LjkStudioApp() {
 
             {currentView === 'scan_ljk' && (
               <LjkScannerView
-                uid={user.uid}
+                uid={ownerId}
                 templates={templates}
                 activeTemplateId={activeTemplateId}
                 scanElements={scanElements}
@@ -517,13 +499,13 @@ function LjkStudioApp() {
         )}
       </main>
 
-      {user && (
-        <MobileBottomNav
-          currentView={currentView}
-          onNavigate={handleNavigate}
-          onTriggerExport={handleTriggerExport}
-        />
-      )}
+      <MobileBottomNav
+        currentView={currentView}
+        onNavigate={handleNavigate}
+        onTriggerExport={handleTriggerExport}
+      />
+
+      <OfflineIndicator />
 
       <AnimatePresence>
         {globalSaveToast && (

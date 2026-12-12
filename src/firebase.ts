@@ -68,11 +68,12 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Koneksi ke Firestore sedang offline. Periksa konfigurasi Firebase.');
+      console.warn('Koneksi ke Firestore sedang offline.');
     }
   }
 }

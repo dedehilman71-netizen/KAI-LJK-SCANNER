@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   CheckCircle2,
+  ClipboardEdit,
   Loader2,
   Pause,
   Play,
   RefreshCw,
+  Save,
   Upload,
+  WifiOff,
+  X,
   Zap,
 } from 'lucide-react';
-import { Check, X } from 'lucide-react';
 import {
   getTemplateConfigMeta,
   SCAN_ELEMENT_OPTIONS,
@@ -18,104 +22,178 @@ import {
   type ScanElementKey,
   type ScanResult,
 } from '../types/ljk';
-import { createScanResult, updateScanResult } from '../services/firestoreService';
+import { createScanResult, updateScanResult } from '../services/localDbService';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import {
+  gradeAllAnswers,
+  gradeAnswerAgainstKey,
+  parseMcmaLetters,
+  roundScore,
+} from '../utils/scoring';
 import { SubMenuNavButtons } from './SubMenuNavButtons';
 
-function normalizeTextForCompare(val: string): string {
-  return val
-    .toLowerCase()
-    .replace(/[.,!?;:'"()-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function enhanceCanvasForOmr(canvas: HTMLCanvasElement): string {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return canvas.toDataURL('image/jpeg', 0.95);
+
+  const width = canvas.width;
+  const height = canvas.height;
+  if (width < 16 || height < 16) return canvas.toDataURL('image/jpeg', 0.95);
+
+  try {
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const data = imgData.data;
+
+    // 1. Local illumination flattening (removes uneven camera shadows across the paper)
+    const gridCols = 16;
+    const gridRows = 16;
+    const bgGrid = new Float32Array(gridCols * gridRows);
+
+    for (let gy = 0; gy < gridRows; gy++) {
+      const y0 = Math.floor((gy * height) / gridRows);
+      const y1 = Math.floor(((gy + 1) * height) / gridRows);
+      for (let gx = 0; gx < gridCols; gx++) {
+        const x0 = Math.floor((gx * width) / gridCols);
+        const x1 = Math.floor(((gx + 1) * width) / gridCols);
+        const cellHist = new Uint16Array(256);
+        let cellSamples = 0;
+        const stepY = Math.max(1, Math.floor((y1 - y0) / 14));
+        const stepX = Math.max(1, Math.floor((x1 - x0) / 14));
+        for (let y = y0; y < y1; y += stepY) {
+          const rowOff = y * width;
+          for (let x = x0; x < x1; x += stepX) {
+            const idx = (rowOff + x) * 4;
+            const lum = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+            cellHist[lum] += 1;
+            cellSamples += 1;
+          }
+        }
+        const target = Math.max(1, Math.floor(cellSamples * 0.88));
+        let acc = 0;
+        let p88 = 235;
+        for (let b = 0; b < 256; b++) {
+          acc += cellHist[b];
+          if (acc >= target) {
+            p88 = b;
+            break;
+          }
+        }
+        bgGrid[gy * gridCols + gx] = Math.max(95, p88);
+      }
+    }
+
+    // Smooth the illumination grid to prevent block seams
+    const smoothGrid = new Float32Array(gridCols * gridRows);
+    for (let gy = 0; gy < gridRows; gy++) {
+      for (let gx = 0; gx < gridCols; gx++) {
+        let sum = 0;
+        let cnt = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const ny = Math.min(gridRows - 1, Math.max(0, gy + dy));
+            const nx = Math.min(gridCols - 1, Math.max(0, gx + dx));
+            sum += bgGrid[ny * gridCols + nx];
+            cnt += 1;
+          }
+        }
+        smoothGrid[gy * gridCols + gx] = sum / cnt;
+      }
+    }
+
+    // Apply bilinearly interpolated illumination gain + gentle pencil darkening LUT
+    const lut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) {
+      const norm = v / 255;
+      // Darken mid/low pencil & ink marks slightly while keeping paper bright white
+      const boosted = v < 228 ? Math.pow(norm, 1.12) * 255 : Math.min(255, v + (255 - v) * 0.35);
+      lut[v] = Math.round(boosted);
+    }
+
+    for (let y = 0; y < height; y++) {
+      const fy = ((y + 0.5) / height) * gridRows - 0.5;
+      const gy0 = Math.max(0, Math.min(gridRows - 1, Math.floor(fy)));
+      const gy1 = Math.min(gridRows - 1, gy0 + 1);
+      const wy = Math.max(0, Math.min(1, fy - gy0));
+      const rowOff = y * width;
+
+      for (let x = 0; x < width; x++) {
+        const fx = ((x + 0.5) / width) * gridCols - 0.5;
+        const gx0 = Math.max(0, Math.min(gridCols - 1, Math.floor(fx)));
+        const gx1 = Math.min(gridCols - 1, gx0 + 1);
+        const wx = Math.max(0, Math.min(1, fx - gx0));
+
+        const b00 = smoothGrid[gy0 * gridCols + gx0];
+        const b10 = smoothGrid[gy0 * gridCols + gx1];
+        const b01 = smoothGrid[gy1 * gridCols + gx0];
+        const b11 = smoothGrid[gy1 * gridCols + gx1];
+        const bg = (b00 * (1 - wx) + b10 * wx) * (1 - wy) + (b01 * (1 - wx) + b11 * wx) * wy;
+        const gain = Math.min(2.2, 244 / Math.max(95, bg));
+
+        const idx = (rowOff + x) * 4;
+        const r = Math.min(255, Math.round(data[idx] * gain));
+        const g = Math.min(255, Math.round(data[idx + 1] * gain));
+        const b = Math.min(255, Math.round(data[idx + 2] * gain));
+        data[idx] = lut[r];
+        data[idx + 1] = lut[g];
+        data[idx + 2] = lut[b];
+      }
+    }
+
+    // 2. Mild 3x3 edge sharpening so printed letters A-E and bubble borders stay crisp
+    const src = new Uint8ClampedArray(data);
+    const stride = width * 4;
+    const sharpAmount = 0.35;
+    for (let y = 1; y < height - 1; y++) {
+      const rowStart = y * stride;
+      for (let x = 1; x < width - 1; x++) {
+        const i = rowStart + x * 4;
+        for (let c = 0; c < 3; c++) {
+          const center = src[i + c];
+          const avgNeighbors =
+            (src[i - 4 + c] + src[i + 4 + c] + src[i - stride + c] + src[i + stride + c]) * 0.25;
+          const sharpened = center + (center - avgNeighbors) * sharpAmount;
+          data[i + c] = sharpened < 0 ? 0 : sharpened > 255 ? 255 : Math.round(sharpened);
+        }
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+  } catch {
+    // Fallback cleanly if canvas readback fails
+  }
+
+  return canvas.toDataURL('image/jpeg', 0.95);
 }
 
-function normalizeMultiAnswer(raw: string): string {
-  const letters = Array.from(
-    new Set(
-      raw
-        .toUpperCase()
-        .replace(/[^A-Z]/g, '')
-        .split('')
-    )
-  ).sort();
-  return letters.join(',');
-}
-
-function evaluateAnswerCorrectness(
-  qType: string,
-  selectedRaw: string,
-  correctRaw: string
-): { selected: string; isCorrect: boolean } {
-  const selectedTrim = selectedRaw.trim();
-  const correctTrim = correctRaw.trim();
-
-  if (!selectedTrim) {
-    return { selected: '', isCorrect: false };
-  }
-
-  if (qType === 'PG' || qType === 'Pilihan Ganda') {
-    const clean = selectedTrim.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 1);
-    return {
-      selected: clean,
-      isCorrect: Boolean(correctTrim && clean === correctTrim.toUpperCase()),
+async function enhanceUploadedImage(dataUrl: string): Promise<{ dataUrl: string; mimeType: string }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 2400;
+      let targetW = img.naturalWidth || img.width;
+      let targetH = img.naturalHeight || img.height;
+      if (targetW > maxDim || targetH > maxDim) {
+        const ratio = Math.min(maxDim / targetW, maxDim / targetH);
+        targetW = Math.max(1, Math.round(targetW * ratio));
+        targetH = Math.max(1, Math.round(targetH * ratio));
+      }
+      const offscreen = document.createElement('canvas');
+      offscreen.width = targetW;
+      offscreen.height = targetH;
+      const ctx = offscreen.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        resolve({ dataUrl, mimeType: 'image/jpeg' });
+        return;
+      }
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      resolve({
+        dataUrl: enhanceCanvasForOmr(offscreen),
+        mimeType: 'image/jpeg',
+      });
     };
-  }
-
-  if (qType === 'PGK / MCMA') {
-    const clean = normalizeMultiAnswer(selectedTrim);
-    const keyNorm = normalizeMultiAnswer(correctTrim);
-    return {
-      selected: clean,
-      isCorrect: Boolean(keyNorm && clean === keyNorm),
-    };
-  }
-
-  if (qType === 'B-S') {
-    const up = selectedTrim.toUpperCase();
-    const clean = up.startsWith('B') ? 'B' : up.startsWith('S') ? 'S' : up.slice(0, 10);
-    const keyUp = correctTrim.toUpperCase();
-    const keyNorm = keyUp.startsWith('B') ? 'B' : keyUp.startsWith('S') ? 'S' : '';
-    return {
-      selected: clean,
-      isCorrect: Boolean(keyNorm && clean === keyNorm),
-    };
-  }
-
-  if (qType === 'Uraian Singkat') {
-    const clamped = selectedTrim.split(/\s+/).slice(0, 5).join(' ');
-    const normSel = normalizeTextForCompare(clamped);
-    const variants = correctTrim
-      .split(/[;|/]/)
-      .map((v) => normalizeTextForCompare(v))
-      .filter(Boolean);
-    return {
-      selected: clamped,
-      isCorrect: Boolean(normSel && variants.includes(normSel)),
-    };
-  }
-
-  if (qType === 'Menjodohkan') {
-    return {
-      selected: selectedTrim,
-      isCorrect:
-        Boolean(correctTrim) &&
-        normalizeTextForCompare(selectedTrim) === normalizeTextForCompare(correctTrim),
-    };
-  }
-
-  // Esai
-  const keyWords = normalizeTextForCompare(correctTrim)
-    .split(' ')
-    .filter((w) => w.length >= 3);
-  const selNorm = normalizeTextForCompare(selectedTrim);
-  const ratio =
-    keyWords.length > 0 && selNorm
-      ? keyWords.filter((kw) => selNorm.includes(kw)).length / keyWords.length
-      : 0;
-  return {
-    selected: selectedTrim,
-    isCorrect: ratio >= 0.5,
-  };
+    img.onerror = () => resolve({ dataUrl, mimeType: 'image/jpeg' });
+    img.src = dataUrl;
+  });
 }
 
 interface LjkScannerViewProps {
@@ -158,6 +236,7 @@ export function LjkScannerView({
   const lastSignatureRef = useRef<{ sig: string; at: number } | null>(null);
   const busyRef = useRef(false);
 
+  const isOnline = useOnlineStatus();
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [autoScan, setAutoScan] = useState(false);
@@ -168,8 +247,24 @@ export function LjkScannerView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [latestScan, setLatestScan] = useState<ScanResult | null>(null);
   const [batchProgress, setBatchProgress] = useState<string | null>(null);
-  const [editingQNum, setEditingQNum] = useState<number | null>(null);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingValue, setEditingValue] = useState<string>('');
+
+  const [manualInputOpen, setManualInputOpen] = useState(false);
+  const [manualStudentName, setManualStudentName] = useState('');
+  const [manualStudentNumber, setManualStudentNumber] = useState('');
+  const [manualClassName, setManualClassName] = useState(activeTemplate?.className || '');
+  const [manualDraftAnswers, setManualDraftAnswers] = useState<string[]>([]);
+  const [isSavingManual, setIsSavingManual] = useState(false);
+
+  useEffect(() => {
+    if (!activeTemplate) {
+      setManualDraftAnswers([]);
+      return;
+    }
+    setManualClassName(activeTemplate.className || '');
+    setManualDraftAnswers(Array.from({ length: activeTemplate.answerKey.length }, () => ''));
+  }, [activeTemplate]);
 
   const startCamera = useCallback(async () => {
     setCameraError(null);
@@ -180,8 +275,8 @@ export function LjkScannerView({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'environment',
-          width: { ideal: 1280 },
-          height: { ideal: 960 },
+          width: { ideal: 1920 },
+          height: { ideal: 1440 },
         },
         audio: false,
       });
@@ -222,6 +317,14 @@ export function LjkScannerView({
         setErrorMsg('Pilih atau buat kunci jawaban terlebih dahulu.');
         return;
       }
+      if (!navigator.onLine) {
+        setAutoScan(false);
+        setManualInputOpen(true);
+        setErrorMsg(
+          'Perangkat sedang offline. Pemindaian otomatis memerlukan internet; silakan gunakan Input Manual Offline untuk menilai dan menyimpan langsung ke perangkat.'
+        );
+        return 'abort_batch';
+      }
       if (busyRef.current) return;
       busyRef.current = true;
       setIsScanning(true);
@@ -243,6 +346,7 @@ export function LjkScannerView({
               optionsCount: activeTemplate.optionsCount,
               passingGrade: activeTemplate.passingGrade,
               maxGrade: activeMaxGrade,
+              numberingMode: templateMeta.numberingMode,
               answerKey: activeTemplate.answerKey,
             },
           }),
@@ -292,15 +396,18 @@ export function LjkScannerView({
           wrongCount: data.wrongCount,
           blankCount: data.blankCount,
           totalQuestions: data.totalQuestions,
+          earnedPoints: data.earnedPoints,
+          maxPoints: data.maxPoints,
           score: data.score,
           passed: data.passed,
           performanceSummary: data.performanceSummary,
         });
 
         setLatestScan(saved);
+        setEditingIndex(null);
         onScanSaved(saved);
         setStatusMessage(
-          `LJK "${saved.studentName}" (Nilai: ${saved.score}) tersimpan ke database.`
+          `LJK "${saved.studentName}" (Nilai: ${saved.score}) tersimpan di perangkat.`
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Terjadi kesalahan pemindaian.';
@@ -316,7 +423,7 @@ export function LjkScannerView({
         setIsScanning(false);
       }
     },
-    [activeElements, activeMaxGrade, activeTemplate, onScanSaved, uid]
+    [activeElements, activeMaxGrade, activeTemplate, onScanSaved, templateMeta.numberingMode, uid]
   );
 
   const hasFrameChangedSignificantly = useCallback((): boolean => {
@@ -350,12 +457,16 @@ export function LjkScannerView({
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas || video.readyState < 2) return null;
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    const ctx = canvas.getContext('2d');
+    const rawW = video.videoWidth || 1920;
+    const rawH = video.videoHeight || 1440;
+    const maxDim = 2400;
+    const scale = rawW > maxDim || rawH > maxDim ? Math.min(maxDim / rawW, maxDim / rawH) : 1;
+    canvas.width = Math.max(1, Math.round(rawW * scale));
+    canvas.height = Math.max(1, Math.round(rawH * scale));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.88);
+    return enhanceCanvasForOmr(canvas);
   }, []);
 
   useEffect(() => {
@@ -393,89 +504,113 @@ export function LjkScannerView({
     for (let i = 0; i < list.length; i++) {
       const file = list[i];
       setBatchProgress(`Memindai berkas ${i + 1} dari ${list.length}: ${file.name}`);
-      const dataUrl = await new Promise<string>((resolve, reject) => {
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
         reader.onerror = () => reject(new Error('Gagal membaca berkas gambar.'));
         reader.readAsDataURL(file);
       });
-      const outcome = await performScan(dataUrl, file.type || 'image/jpeg', 'upload');
+      const enhanced = await enhanceUploadedImage(rawDataUrl);
+      const outcome = await performScan(enhanced.dataUrl, enhanced.mimeType, 'upload');
       if (outcome === 'abort_batch') break;
     }
     setBatchProgress(null);
   };
 
+  const handleSaveManualOffline = async () => {
+    if (!activeTemplate) return;
+    setIsSavingManual(true);
+    setErrorMsg(null);
+    try {
+      const graded = gradeAllAnswers({
+        answerKey: activeTemplate.answerKey,
+        rawAnswers: activeTemplate.answerKey.map((_, idx) => ({
+          selected: manualDraftAnswers[idx] || '',
+        })),
+        passingGradePercent: activeTemplate.passingGrade,
+        maxGrade: activeMaxGrade,
+      });
+
+      const studentNameClean =
+        manualStudentName.trim() ||
+        (manualStudentNumber.trim()
+          ? `Peserta ${manualStudentNumber.trim()}`
+          : `Siswa #${scans.filter((s) => s.templateId === activeTemplate.id).length + 1}`);
+
+      const saved = await createScanResult(uid, {
+        templateId: activeTemplate.id,
+        templateName: activeTemplate.name,
+        studentName: studentNameClean,
+        studentNumber: manualStudentNumber.trim(),
+        className: manualClassName.trim() || activeTemplate.className || '',
+        subject: activeTemplate.subject || '',
+        examDate: new Date().toISOString().slice(0, 10),
+        birthDate: '',
+        scanSource: 'camera_manual',
+        answers: graded.answers,
+        correctCount: graded.correctCount,
+        wrongCount: graded.wrongCount,
+        blankCount: graded.blankCount,
+        totalQuestions: graded.answers.length,
+        earnedPoints: graded.earnedPoints,
+        maxPoints: graded.maxPoints,
+        score: graded.score,
+        passed: graded.passed,
+        performanceSummary: graded.performanceSummary,
+      });
+
+      setLatestScan(saved);
+      setEditingIndex(null);
+      onScanSaved(saved);
+      setManualStudentName('');
+      setManualStudentNumber('');
+      setManualDraftAnswers(Array.from({ length: activeTemplate.answerKey.length }, () => ''));
+      setManualInputOpen(false);
+      setStatusMessage(
+        `Input manual "${saved.studentName}" (Nilai: ${saved.score}) tersimpan di perangkat.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan hasil input manual.');
+    } finally {
+      setIsSavingManual(false);
+    }
+  };
+
   const handleToggleAnswerCorrection = async (
-    qNum: number,
+    slotIndex: number,
     newSelected: string,
     explicitCorrect?: boolean
   ) => {
     if (!latestScan || !activeTemplate) return;
-    const updatedAnswers = latestScan.answers.map((ans) => {
-      if (ans.number !== qNum) return ans;
-      const qType = ans.questionType || activeTemplate.answerKey.find((k) => k.number === qNum)?.type || 'PG';
-      const evaluated = evaluateAnswerCorrectness(qType, newSelected, ans.correctAnswer);
+    const rawEntries = latestScan.answers.map((ans, idx) => {
+      if (idx === slotIndex) {
+        return { selected: newSelected, explicitCorrect };
+      }
+      const keyItem = activeTemplate.answerKey[idx];
+      const qType = ans.questionType || keyItem?.type || 'PG';
+      const pts = Number(keyItem?.points ?? 1) || 1;
+      const autoEval = gradeAnswerAgainstKey({
+        questionType: qType,
+        selectedRaw: ans.selected,
+        correctRaw: ans.correctAnswer,
+        points: pts,
+      });
       return {
-        ...ans,
-        selected: evaluated.selected,
-        isCorrect: explicitCorrect !== undefined ? explicitCorrect : evaluated.isCorrect,
+        selected: ans.selected,
+        ...(autoEval.isCorrect !== ans.isCorrect ? { explicitCorrect: ans.isCorrect } : {}),
       };
     });
 
-    let correctCount = 0;
-    let wrongCount = 0;
-    let blankCount = 0;
-    let earnedPoints = 0;
-    let maxPoints = 0;
-
-    updatedAnswers.forEach((ans, idx) => {
-      const keyItem = activeTemplate.answerKey[idx];
-      const pts = Number(keyItem?.points ?? 1) || 1;
-      const qType = ans.questionType || keyItem?.type || 'PG';
-
-      if (qType === 'PGK / MCMA') {
-        const normKey = normalizeMultiAnswer(ans.correctAnswer);
-        const keyOptions = normKey ? normKey.split(',').filter(Boolean) : [];
-        const questionMax = keyOptions.length > 0 ? keyOptions.length * pts : pts;
-        maxPoints += questionMax;
-
-        if (!ans.selected) {
-          blankCount += 1;
-        } else {
-          const selectedOptions = normalizeMultiAnswer(ans.selected)
-            .split(',')
-            .filter(Boolean);
-          const matchedCount = selectedOptions.filter((opt) =>
-            keyOptions.includes(opt)
-          ).length;
-          earnedPoints += matchedCount * pts;
-          if (ans.isCorrect) {
-            correctCount += 1;
-          } else {
-            wrongCount += 1;
-          }
-        }
-      } else {
-        maxPoints += pts;
-        if (!ans.selected) {
-          blankCount += 1;
-        } else if (ans.isCorrect) {
-          correctCount += 1;
-          earnedPoints += pts;
-        } else {
-          wrongCount += 1;
-        }
-      }
+    const regraded = gradeAllAnswers({
+      answerKey: activeTemplate.answerKey.map((k, idx) => ({
+        ...k,
+        answer: latestScan.answers[idx]?.correctAnswer ?? k.answer,
+        type: latestScan.answers[idx]?.questionType ?? k.type,
+      })),
+      rawAnswers: rawEntries,
+      passingGradePercent: activeTemplate.passingGrade,
+      maxGrade: activeMaxGrade,
     });
-
-    const score =
-      maxPoints > 0 ? Math.round((earnedPoints / maxPoints) * activeMaxGrade * 10) / 10 : 0;
-    const effectivePassingGrade =
-      Math.round(((activeTemplate.passingGrade / 100) * activeMaxGrade) * 10) / 10;
-    const passed = score >= effectivePassingGrade;
-    const summary = passed
-      ? `Tuntas KKM (${score}/${activeMaxGrade}). ${correctCount}/${updatedAnswers.length} jawaban benar.`
-      : `Belum tuntas KKM (${score} < ${effectivePassingGrade}). ${correctCount}/${updatedAnswers.length} jawaban benar.`;
 
     await updateScanResult(latestScan.id, {
       studentName: latestScan.studentName,
@@ -484,24 +619,28 @@ export function LjkScannerView({
       subject: latestScan.subject,
       examDate: latestScan.examDate,
       birthDate: latestScan.birthDate,
-      answers: updatedAnswers,
-      correctCount,
-      wrongCount,
-      blankCount,
-      score,
-      passed,
-      performanceSummary: summary,
+      answers: regraded.answers,
+      correctCount: regraded.correctCount,
+      wrongCount: regraded.wrongCount,
+      blankCount: regraded.blankCount,
+      earnedPoints: regraded.earnedPoints,
+      maxPoints: regraded.maxPoints,
+      score: regraded.score,
+      passed: regraded.passed,
+      performanceSummary: regraded.performanceSummary,
     });
 
     const updatedRecord: ScanResult = {
       ...latestScan,
-      answers: updatedAnswers,
-      correctCount,
-      wrongCount,
-      blankCount,
-      score,
-      passed,
-      performanceSummary: summary,
+      answers: regraded.answers,
+      correctCount: regraded.correctCount,
+      wrongCount: regraded.wrongCount,
+      blankCount: regraded.blankCount,
+      earnedPoints: regraded.earnedPoints,
+      maxPoints: regraded.maxPoints,
+      score: regraded.score,
+      passed: regraded.passed,
+      performanceSummary: regraded.performanceSummary,
     };
     setLatestScan(updatedRecord);
     onScanUpdated(updatedRecord);
@@ -560,8 +699,42 @@ export function LjkScannerView({
               className="hidden"
             />
           </label>
+
+          <button
+            type="button"
+            onClick={() => setManualInputOpen((v) => !v)}
+            disabled={!activeTemplate}
+            className={`inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border text-xs font-semibold cursor-pointer shrink-0 transition-colors disabled:opacity-45 ${
+              manualInputOpen
+                ? 'bg-[#0284C7] border-[#0284C7] text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ClipboardEdit className="w-4 h-4" />
+            <span>Input Manual</span>
+          </button>
         </div>
       </div>
+
+      {!isOnline && (
+        <div className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50 flex items-start sm:items-center justify-between gap-3 text-xs text-amber-900">
+          <div className="flex items-center gap-2">
+            <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>Mode Offline:</strong> Pemindaian AI kamera butuh koneksi internet. Anda tetap bisa menilai lewat <strong>Input Manual</strong> dan menyimpannya ke database perangkat.
+            </span>
+          </div>
+          {activeTemplate && !manualInputOpen && (
+            <button
+              type="button"
+              onClick={() => setManualInputOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold shrink-0 cursor-pointer"
+            >
+              Buka Input Manual
+            </button>
+          )}
+        </div>
+      )}
 
       {!activeTemplate && (
         <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50 text-sm text-amber-800">
@@ -668,15 +841,177 @@ export function LjkScannerView({
           )}
         </div>
 
-        {/* Latest Result & Session Log */}
+        {/* Latest Result, Offline Manual Input & Session Log */}
         <div className="lg:col-span-5 space-y-4">
+          {manualInputOpen && activeTemplate && (
+            <div className="bg-white border border-sky-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-sm">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                    Input & Penilaian Manual (Offline)
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Semua tipe soal termasuk MCMA otomatis dihitung dan disimpan ke perangkat.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setManualInputOpen(false)}
+                  aria-label="Tutup input manual"
+                  className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  value={manualStudentName}
+                  onChange={(e) => setManualStudentName(e.target.value)}
+                  placeholder="Nama Lengkap Siswa"
+                  className="sm:col-span-2 px-3 min-h-[40px] rounded-xl border border-slate-200 text-xs font-medium text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={manualStudentNumber}
+                  onChange={(e) => setManualStudentNumber(e.target.value)}
+                  placeholder="No. Peserta"
+                  className="px-3 min-h-[40px] rounded-xl border border-slate-200 text-xs font-mono text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={manualClassName}
+                  onChange={(e) => setManualClassName(e.target.value)}
+                  placeholder="Kelas"
+                  className="sm:col-span-3 px-3 min-h-[40px] rounded-xl border border-slate-200 text-xs font-medium text-slate-900"
+                />
+              </div>
+
+              <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
+                {activeTemplate.answerKey.map((kItem, idx) => {
+                  const val = manualDraftAnswers[idx] || '';
+                  const qType = kItem.type || 'PG';
+                  const maxOpt = Math.min(12, kItem.optionsCount || activeTemplate.optionsCount || 5);
+                  const letters = Array.from({ length: maxOpt }, (_, i) =>
+                    String.fromCharCode(65 + i)
+                  );
+
+                  return (
+                    <div
+                      key={`man-${idx}-${kItem.number}`}
+                      className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 border border-slate-200/80"
+                    >
+                      <div className="text-xs font-mono font-semibold text-slate-700 shrink-0">
+                        {kItem.number}.{' '}
+                        <span className="text-[10px] font-sans text-slate-500">
+                          ({qType === 'PGK / MCMA' ? 'MCMA' : qType})
+                        </span>
+                      </div>
+
+                      {qType === 'PG' || qType === 'PGK / MCMA' ? (
+                        <div className="flex items-center gap-1 flex-wrap justify-end">
+                          {letters.map((ltr) => {
+                            const selectedSet = new Set(parseMcmaLetters(val));
+                            const active =
+                              qType === 'PG' ? val === ltr : selectedSet.has(ltr);
+                            return (
+                              <button
+                                key={ltr}
+                                type="button"
+                                onClick={() => {
+                                  setManualDraftAnswers((prev) => {
+                                    const next = [...prev];
+                                    if (qType === 'PG') {
+                                      next[idx] = val === ltr ? '' : ltr;
+                                    } else {
+                                      const s = new Set(parseMcmaLetters(val));
+                                      if (s.has(ltr)) s.delete(ltr);
+                                      else s.add(ltr);
+                                      next[idx] = Array.from(s).sort().join(',');
+                                    }
+                                    return next;
+                                  });
+                                }}
+                                className={`w-7 h-7 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
+                                  active
+                                    ? qType === 'PGK / MCMA'
+                                      ? 'bg-indigo-600 border-indigo-600 text-white'
+                                      : 'bg-[#0284C7] border-[#0284C7] text-white'
+                                    : 'bg-white border-slate-300 text-slate-700'
+                                }`}
+                              >
+                                {ltr}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : qType === 'B-S' ? (
+                        <div className="flex items-center gap-1.5">
+                          {['B', 'S'].map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() =>
+                                setManualDraftAnswers((prev) => {
+                                  const next = [...prev];
+                                  next[idx] = val === opt ? '' : opt;
+                                  return next;
+                                })
+                              }
+                              className={`w-8 h-7 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                                val === opt
+                                  ? 'bg-[#059669] border-[#059669] text-white'
+                                  : 'bg-white border-slate-300 text-slate-700'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) =>
+                            setManualDraftAnswers((prev) => {
+                              const next = [...prev];
+                              next[idx] = e.target.value;
+                              return next;
+                            })
+                          }
+                          placeholder="Jawaban..."
+                          className="w-40 px-2.5 h-8 rounded-lg border border-slate-200 bg-white text-xs"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveManualOffline}
+                disabled={isSavingManual}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-[#059669] text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+              >
+                {isSavingManual ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Save className="w-4 h-4" />
+                )}
+                Hitung & Simpan ke Perangkat
+              </button>
+            </div>
+          )}
+
           {latestScan ? (
             <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[#059669]">
                     <CheckCircle2 className="w-4 h-4" />
-                    Tersimpan di Database
+                    Tersimpan di Perangkat
                   </div>
                   <h2 className="mt-1 text-lg font-bold text-slate-900">
                     {latestScan.studentName}
@@ -691,6 +1026,12 @@ export function LjkScannerView({
                   <div className="text-3xl font-bold font-mono tabular-nums text-slate-900">
                     {latestScan.score}
                   </div>
+                  {latestScan.earnedPoints !== undefined &&
+                    latestScan.maxPoints !== undefined && (
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                        Skor {roundScore(latestScan.earnedPoints)}/{roundScore(latestScan.maxPoints)}
+                      </div>
+                    )}
                   <div
                     className={`text-xs font-semibold ${
                       latestScan.passed ? 'text-[#059669]' : 'text-[#DC2626]'
@@ -731,86 +1072,124 @@ export function LjkScannerView({
                   Rincian Jawaban (Ketuk nomor untuk koreksi cepat):
                 </div>
                 <div className="grid grid-cols-4 sm:grid-cols-5 gap-2 max-h-52 overflow-y-auto pr-1">
-                  {latestScan.answers.map((ans) => {
-                    const qType =
-                      ans.questionType ||
-                      activeTemplate?.answerKey.find((k) => k.number === ans.number)?.type ||
-                      'PG';
-                    const isEditingThis = editingQNum === ans.number;
-                    return (
-                      <button
-                        key={ans.number}
-                        type="button"
-                        onClick={() => {
-                          if (!activeTemplate) return;
-                          if (qType === 'PG' || qType === 'Pilihan Ganda') {
-                            const maxOpt = activeTemplate.optionsCount;
-                            const letters = Array.from({ length: maxOpt }, (_, i) =>
-                              String.fromCharCode(65 + i)
-                            );
-                            const idx = letters.indexOf(ans.selected);
-                            const next =
-                              idx === -1
-                                ? letters[0]
-                                : idx + 1 < letters.length
-                                  ? letters[idx + 1]
-                                  : '';
-                            setEditingQNum(null);
-                            handleToggleAnswerCorrection(ans.number, next);
-                          } else if (qType === 'B-S') {
-                            const next =
-                              ans.selected === 'B' ? 'S' : ans.selected === 'S' ? '' : 'B';
-                            setEditingQNum(null);
-                            handleToggleAnswerCorrection(ans.number, next);
-                          } else {
-                            if (isEditingThis) {
-                              setEditingQNum(null);
+                  {(() => {
+                    const numCounts = new Map<number, number>();
+                    for (const a of latestScan.answers) {
+                      numCounts.set(a.number, (numCounts.get(a.number) || 0) + 1);
+                    }
+                    const hasRepeatedNumbers = Array.from(numCounts.values()).some((c) => c > 1);
+                    return latestScan.answers.map((ans, ansIdx) => {
+                      const keyItem = activeTemplate?.answerKey[ansIdx];
+                      const qType = ans.questionType || keyItem?.type || 'PG';
+                      const shortType =
+                        qType === 'PGK / MCMA'
+                          ? 'MCMA'
+                          : qType === 'Uraian Singkat'
+                            ? 'Uraian'
+                            : qType === 'Menjodohkan'
+                              ? 'Jodoh'
+                              : qType;
+                      const isEditingThis = editingIndex === ansIdx;
+                      const isPartialMcma =
+                        qType === 'PGK / MCMA' &&
+                        !ans.isCorrect &&
+                        (ans.earnedPoints || 0) > 0;
+                      const mcmaBadge =
+                        qType === 'PGK / MCMA' &&
+                        ans.matchedCount !== undefined &&
+                        ans.keyCount !== undefined &&
+                        ans.keyCount > 0
+                          ? `+${ans.earnedPoints ?? 0}`
+                          : null;
+
+                      return (
+                        <button
+                          key={`${ansIdx}-${ans.number}-${qType}`}
+                          type="button"
+                          onClick={() => {
+                            if (!activeTemplate) return;
+                            if (qType === 'PG' || qType === 'Pilihan Ganda') {
+                              const maxOpt = keyItem?.optionsCount || activeTemplate.optionsCount;
+                              const letters = Array.from({ length: maxOpt }, (_, i) =>
+                                String.fromCharCode(65 + i)
+                              );
+                              const idx = letters.indexOf(ans.selected);
+                              const next =
+                                idx === -1
+                                  ? letters[0]
+                                  : idx + 1 < letters.length
+                                    ? letters[idx + 1]
+                                    : '';
+                              setEditingIndex(null);
+                              handleToggleAnswerCorrection(ansIdx, next);
+                            } else if (qType === 'B-S') {
+                              const next =
+                                ans.selected === 'B' ? 'S' : ans.selected === 'S' ? '' : 'B';
+                              setEditingIndex(null);
+                              handleToggleAnswerCorrection(ansIdx, next);
                             } else {
-                              setEditingQNum(ans.number);
-                              setEditingValue(ans.selected || '');
+                              if (isEditingThis) {
+                                setEditingIndex(null);
+                              } else {
+                                setEditingIndex(ansIdx);
+                                setEditingValue(ans.selected || '');
+                              }
                             }
-                          }
-                        }}
-                        className={`min-h-[40px] px-2 rounded-xl border text-xs font-mono tabular-nums flex items-center justify-between gap-1 cursor-pointer ${
-                          isEditingThis
-                            ? 'ring-2 ring-[#0284C7] border-[#0284C7] bg-sky-50 text-sky-900'
-                            : ans.isCorrect
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                              : 'bg-red-50 border-red-200 text-red-800'
-                        }`}
-                      >
-                        <span className="shrink-0">{ans.number}.</span>
-                        <span className="font-bold truncate">{ans.selected || '-'}</span>
-                      </button>
-                    );
-                  })}
+                          }}
+                          className={`min-h-[42px] px-2 py-1 rounded-xl border text-xs font-mono tabular-nums flex flex-col justify-center cursor-pointer ${
+                            isEditingThis
+                              ? 'ring-2 ring-[#0284C7] border-[#0284C7] bg-sky-50 text-sky-900'
+                              : ans.isCorrect
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : isPartialMcma
+                                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                  : 'bg-red-50 border-red-200 text-red-800'
+                          }`}
+                          title={`No. ${ans.number} (${qType})${
+                            ans.earnedPoints !== undefined
+                              ? ` · Skor ${ans.earnedPoints}/${ans.maxPoints ?? 1}`
+                              : ''
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="shrink-0">
+                              {ans.number}
+                              {hasRepeatedNumbers ? (
+                                <span className="text-[9px] opacity-70 ml-0.5">({shortType})</span>
+                              ) : (
+                                '.'
+                              )}
+                            </span>
+                            <span className="font-bold truncate">{ans.selected || '-'}</span>
+                          </div>
+                          {mcmaBadge && (
+                            <div className="text-[9px] font-semibold opacity-85 text-right w-full leading-tight">
+                              {ans.matchedCount}/{ans.keyCount} ({mcmaBadge})
+                            </div>
+                          )}
+                        </button>
+                      );
+                    });
+                  })()}
                 </div>
 
-                {editingQNum !== null &&
+                {editingIndex !== null &&
                   (() => {
-                    const targetAns = latestScan.answers.find((a) => a.number === editingQNum);
+                    const targetAns = latestScan.answers[editingIndex];
                     if (!targetAns) return null;
-                    const qType =
-                      targetAns.questionType ||
-                      activeTemplate?.answerKey.find((k) => k.number === editingQNum)?.type ||
-                      'PG';
-                    const maxOpt = activeTemplate?.optionsCount || 5;
+                    const keyItem = activeTemplate?.answerKey[editingIndex];
+                    const qType = targetAns.questionType || keyItem?.type || 'PG';
+                    const maxOpt = keyItem?.optionsCount || activeTemplate?.optionsCount || 5;
                     const letters = Array.from({ length: Math.min(26, maxOpt) }, (_, i) =>
                       String.fromCharCode(65 + i)
                     );
-                    const selectedSet = new Set(
-                      editingValue
-                        .toUpperCase()
-                        .replace(/[^A-Z]/g, '')
-                        .split('')
-                        .filter(Boolean)
-                    );
+                    const selectedSet = new Set(parseMcmaLetters(editingValue));
 
                     return (
                       <div className="mt-3 p-3 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="text-xs font-semibold text-slate-800">
-                            Koreksi No. {editingQNum} ({qType})
+                            Koreksi No. {targetAns.number} ({qType})
                           </div>
                           <span className="text-[11px] text-slate-500 truncate max-w-[160px]">
                             Kunci: {targetAns.correctAnswer || '-'}
@@ -832,7 +1211,7 @@ export function LjkScannerView({
                                       else next.add(ltr);
                                       const joined = Array.from(next).sort().join(',');
                                       setEditingValue(joined);
-                                      handleToggleAnswerCorrection(editingQNum, joined);
+                                      handleToggleAnswerCorrection(editingIndex, joined);
                                     }}
                                     className={`w-8 h-8 rounded-lg text-xs font-bold border cursor-pointer ${
                                       active
@@ -847,7 +1226,7 @@ export function LjkScannerView({
                             </div>
                             <button
                               type="button"
-                              onClick={() => setEditingQNum(null)}
+                              onClick={() => setEditingIndex(null)}
                               className="text-xs font-semibold text-[#0284C7] cursor-pointer"
                             >
                               Selesai
@@ -866,8 +1245,8 @@ export function LjkScannerView({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  handleToggleAnswerCorrection(editingQNum, editingValue, true);
-                                  setEditingQNum(null);
+                                  handleToggleAnswerCorrection(editingIndex, editingValue, true);
+                                  setEditingIndex(null);
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-[#059669] text-white text-xs font-semibold cursor-pointer"
                               >
@@ -877,8 +1256,8 @@ export function LjkScannerView({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  handleToggleAnswerCorrection(editingQNum, editingValue, false);
-                                  setEditingQNum(null);
+                                  handleToggleAnswerCorrection(editingIndex, editingValue, false);
+                                  setEditingIndex(null);
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-[#DC2626] text-white text-xs font-semibold cursor-pointer"
                               >
@@ -887,7 +1266,7 @@ export function LjkScannerView({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setEditingQNum(null)}
+                                onClick={() => setEditingIndex(null)}
                                 className="px-2.5 min-h-[34px] rounded-lg border border-slate-200 bg-white text-xs text-slate-600 cursor-pointer"
                               >
                                 Tutup
@@ -932,7 +1311,10 @@ export function LjkScannerView({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setLatestScan(item)}
+                    onClick={() => {
+                      setLatestScan(item);
+                      setEditingIndex(null);
+                    }}
                     className="w-full min-h-[52px] py-2.5 px-2 text-left hover:bg-slate-50 rounded-xl flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div className="min-w-0">

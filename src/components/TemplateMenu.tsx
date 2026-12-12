@@ -391,61 +391,37 @@ export function TemplateMenu({
                 return (
                   <div
                     key={tpl.id}
-                    className={`rounded-xl p-3.5 border transition-colors ${
+                    className={`rounded-xl p-3.5 border transition-colors overflow-x-auto ${
                       isActive
                         ? 'border-[#0284C7] bg-sky-50/60'
                         : 'border-slate-200 bg-white hover:bg-slate-50/70'
                     }`}
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="min-w-0 space-y-1">
-                        <div className="text-[11px] font-semibold text-slate-400">
-                          Nama LJK
-                        </div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold text-slate-900 break-words">
-                            {tpl.name}
+                    <div className="flex items-center justify-between gap-3 whitespace-nowrap min-w-max">
+                      <div className="flex items-center gap-2 whitespace-nowrap">
+                        <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
+                          {tpl.name}
+                        </span>
+                        {isActive && (
+                          <span className="text-xs font-semibold text-[#0284C7] shrink-0 whitespace-nowrap">
+                            · Aktif
                           </span>
-                          {isActive && (
-                            <span className="text-xs font-semibold text-[#0284C7] shrink-0">
-                              · Aktif
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-slate-600 flex items-center gap-1.5 flex-wrap">
-                          {tpl.subject && <span>{tpl.subject}</span>}
-                          {tpl.className && (
-                            <>
-                              {tpl.subject && <span aria-hidden="true">·</span>}
-                              <span>Kelas {tpl.className}</span>
-                            </>
-                          )}
-                          {tplMeta.semester && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>Semester {tplMeta.semester}</span>
-                            </>
-                          )}
-                          {tplMeta.year && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{tplMeta.year}</span>
-                            </>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                          {tpl.totalQuestions} Soal · Kunci Terisi {filledKeys}/{tpl.totalQuestions}
-                        </div>
+                        )}
+                        <span className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                          · {tpl.totalQuestions} Soal · Terisi {filledKeys}/{tpl.totalQuestions}
+                          {tplMeta.semester ? ` · Sem ${tplMeta.semester}` : ''}
+                          {tplMeta.year ? ` · ${tplMeta.year}` : ''}
+                        </span>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => {
                             setShowPicker(false);
                             onEditTemplateKey(tpl);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 min-h-[42px] rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <KeyRound className="w-3.5 h-3.5 text-slate-500" />
                           Ubah Kunci
@@ -453,7 +429,7 @@ export function TemplateMenu({
                         <button
                           type="button"
                           onClick={() => handleChooseTemplate(tpl)}
-                          className={`inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl text-xs font-semibold cursor-pointer transition-all active:scale-[0.98] ${
+                          className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl text-xs font-semibold cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0 ${
                             isActive
                               ? 'bg-[#059669] text-white'
                               : 'bg-[#0284C7] text-white hover:bg-[#0369A1]'

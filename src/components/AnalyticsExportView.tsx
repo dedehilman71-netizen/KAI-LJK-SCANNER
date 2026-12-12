@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -29,8 +29,6 @@ export function AnalyticsExportView({
   templates,
   scans,
   activeTemplateId,
-  autoExportOnOpen,
-  onConsumeAutoExport,
   onBack,
   onReturnHome,
 }: AnalyticsExportViewProps) {
@@ -41,7 +39,6 @@ export function AnalyticsExportView({
   const [chartMode, setChartMode] = useState<ChartMode>('trend');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [exportedFileName, setExportedFileName] = useState<string | null>(null);
-  const autoExportFiredRef = useRef(false);
 
   const selectedTemplate =
     selectedTemplateId === 'all'
@@ -68,17 +65,6 @@ export function AnalyticsExportView({
     () => computeItemAnalysis(filteredScans, selectedTemplate),
     [filteredScans, selectedTemplate]
   );
-
-  useEffect(() => {
-    if (autoExportOnOpen && !autoExportFiredRef.current) {
-      autoExportFiredRef.current = true;
-      if (filteredScans.length > 0) {
-        const fname = exportResultsToExcel(filteredScans, selectedTemplate);
-        setExportedFileName(fname);
-      }
-      onConsumeAutoExport();
-    }
-  }, [autoExportOnOpen, filteredScans, selectedTemplate, onConsumeAutoExport]);
 
   const handleManualExport = () => {
     const fname = exportResultsToExcel(filteredScans, selectedTemplate);
@@ -162,7 +148,7 @@ export function AnalyticsExportView({
             className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-[#059669] text-white text-xs font-semibold hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 cursor-pointer shrink-0"
           >
             <Download className="w-4 h-4" />
-            Unduh Excel (.xlsx)
+            Unduh Hasil dan Analisis
           </button>
         </div>
       </div>
@@ -487,7 +473,7 @@ export function AnalyticsExportView({
                             : '#DC2626';
                       return (
                         <div
-                          key={item.number}
+                          key={`${idx}-${item.questionType}-${item.number}`}
                           onMouseEnter={() => setHoveredIdx(idx)}
                           onClick={() => setHoveredIdx(idx)}
                           className="flex-1 min-w-[18px] h-full flex flex-col justify-end items-center group cursor-pointer"
@@ -510,7 +496,8 @@ export function AnalyticsExportView({
                 {hoveredIdx !== null && itemAnalyses[hoveredIdx] && (
                   <div className="p-3 rounded-xl bg-slate-900 text-white text-xs flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      No. <strong>{itemAnalyses[hoveredIdx].number}</strong> · Kunci:{' '}
+                      No. <strong>{itemAnalyses[hoveredIdx].number}</strong> (
+                      {itemAnalyses[hoveredIdx].questionType}) · Kunci:{' '}
                       <strong className="font-mono">
                         {itemAnalyses[hoveredIdx].correctAnswer}
                       </strong>
@@ -537,12 +524,15 @@ export function AnalyticsExportView({
 
             {/* Mobile Cards (< md) */}
             <div className="md:hidden divide-y divide-slate-100">
-              {itemAnalyses.map((item) => (
-                <div key={item.number} className="p-4 space-y-2">
+              {itemAnalyses.map((item, idx) => (
+                <div key={`${idx}-${item.questionType}-${item.number}`} className="p-4 space-y-2">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono tabular-nums font-bold text-sm text-slate-900">
                         Soal #{item.number}
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-600">
+                        ({item.questionType})
                       </span>
                       <span className="text-xs text-slate-500">· Kunci {item.correctAnswer}</span>
                     </div>
@@ -580,8 +570,8 @@ export function AnalyticsExportView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {itemAnalyses.map((item) => (
-                    <tr key={item.number} className="hover:bg-slate-50/70">
+                  {itemAnalyses.map((item, idx) => (
+                    <tr key={`${idx}-${item.questionType}-${item.number}`} className="hover:bg-slate-50/70">
                       <td className="py-2.5 px-4 font-mono tabular-nums font-semibold text-slate-900">
                         {item.number}
                       </td>

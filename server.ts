@@ -71,14 +71,17 @@ function formatGeminiErrorResponse(err: unknown, fallbackMessage: string): {
 async function generateStructuredJson(
   ai: GoogleGenAI,
   parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>,
-  schema: Record<string, unknown>
+  schema: Record<string, unknown>,
+  thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
+  systemInstruction?: string
 ) {
   try {
     return await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: { parts },
       config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        ...(systemInstruction ? { systemInstruction } : {}),
+        thinkingConfig: { thinkingLevel },
         responseMimeType: 'application/json',
         responseSchema: schema,
       },
@@ -86,10 +89,11 @@ async function generateStructuredJson(
   } catch (err) {
     if (getErrorStatus(err) === 429) {
       return await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-3.5-flash-lite',
         contents: { parts },
         config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          ...(systemInstruction ? { systemInstruction } : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: schema,
         },
@@ -105,6 +109,7 @@ interface AnswerKeyItemInput {
   answer: string;
   points?: number;
   topic?: string;
+  optionsCount?: number;
 }
 
 interface LayoutBlockDraft {
@@ -138,17 +143,48 @@ function normalizeQuestionType(raw: string | undefined): string {
   return 'PG';
 }
 
+const NON_OPTION_WORDS = new Set([
+  'GANDA',
+  'KOSONG',
+  'BLANK',
+  'NONE',
+  'NULL',
+  'TIDAK',
+  'DIISI',
+  'DAN',
+  'ATAU',
+  'SALAH',
+  'BENAR',
+  'JAWABAN',
+  'SISWA',
+  'PILIH',
+]);
+
+function roundScore(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function parseMcmaLetters(raw: string): string[] {
+  const upper = (raw || '').toUpperCase().trim();
+  if (!upper) return [];
+  const tokens = upper.split(/[,;\s/|&+]+/).filter(Boolean);
+  const letters = new Set<string>();
+  for (const token of tokens) {
+    const clean = token.replace(/[^A-Z]/g, '');
+    if (!clean || NON_OPTION_WORDS.has(clean)) continue;
+    if (clean.length === 1) {
+      letters.add(clean);
+    } else if (clean.length <= 6) {
+      for (const ch of clean) {
+        letters.add(ch);
+      }
+    }
+  }
+  return Array.from(letters).sort();
+}
+
 function normalizeMultiAnswer(raw: string): string {
-  return Array.from(
-    new Set(
-      (raw || '')
-        .toUpperCase()
-        .replace(/[^A-Z]/g, '')
-        .split('')
-    )
-  )
-    .sort()
-    .join(',');
+  return parseMcmaLetters(raw).join(',');
 }
 
 function normalizeTextForCompare(raw: string): string {
@@ -466,6 +502,7 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
         optionsCount?: number;
         passingGrade?: number;
         maxGrade?: number;
+        numberingMode?: string;
         answerKey?: AnswerKeyItemInput[];
       };
     };
@@ -530,9 +567,24 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       .filter(Boolean)
       .join(', ');
 
-    const questionSpecSummary = body.template.answerKey
-      .slice(0, totalQuestions)
-      .map((q, idx) => `No.${q.number || idx + 1}:${normalizeQuestionType(q.type)}`)
+    const keySlice = body.template.answerKey.slice(0, totalQuestions);
+    const hasRepeatingNumbers =
+      body.template.numberingMode === 'mengulang' ||
+      new Set(keySlice.map((k, idx) => Math.round(Number(k.number) || idx + 1))).size < keySlice.length;
+
+    const questionSpecSummary = keySlice
+      .map((q, idx) => {
+        const normType = normalizeQuestionType(q.type);
+        const qOpts = Math.max(2, Math.min(26, Math.round(q.optionsCount || optionsCount)));
+        const optEnd = String.fromCharCode(64 + qOpts);
+        const optInfo =
+          normType === 'PG' || normType === 'PGK / MCMA' || normType === 'Menjodohkan'
+            ? ` opsi A-${optEnd}`
+            : normType === 'B-S'
+              ? ' opsi B/S'
+              : '';
+        return `Slot ${idx + 1}=No.${q.number || idx + 1} (${normType}${optInfo})`;
+      })
       .join(', ');
 
     const ai = getGeminiClient();
@@ -543,6 +595,10 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
         sheetDetected: {
           type: Type.BOOLEAN,
           description: 'True jika gambar memperlihatkan lembar jawaban/LJK yang terbaca, false jika bukan lembar jawaban atau terlalu buram/kosong.',
+        },
+        layoutAnalysis: {
+          type: Type.STRING,
+          description: 'Ringkasan struktur kolom soal dan urutan huruf opsi kiri-ke-kanan pada gambar LJK sebelum membaca jawaban tiap baris.',
         },
         studentName: { type: Type.STRING, description: 'Nama lengkap siswa yang tertulis atau dihitamkan pada LJK' },
         studentNumber: { type: Type.STRING, description: 'Nomor peserta ujian siswa jika ada' },
@@ -557,18 +613,40 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
           items: {
             type: Type.OBJECT,
             properties: {
-              number: { type: Type.INTEGER },
+              slotIndex: {
+                type: Type.INTEGER,
+                description: 'Nomor urut slot soal 1 sampai totalQuestions sesuai urutan daftar acuan.',
+              },
+              number: {
+                type: Type.INTEGER,
+                description: 'Nomor soal yang tercetak pada lembar LJK.',
+              },
+              questionType: {
+                type: Type.STRING,
+                description: 'Tipe soal (PG, PGK / MCMA, B-S, Menjodohkan, Uraian Singkat, atau Esai).',
+              },
+              bubblePositionCheck: {
+                type: Type.STRING,
+                description: 'Verifikasi posisi kiri-ke-kanan tiap bulatan pada baris ini (misal: "1(A) huruf A terlihat kosong, 2(B) paling gelap tertutup penuh, 3(C)-5(E) kosong -> B").',
+              },
               selected: {
                 type: Type.STRING,
-                description: `PG: 1 huruf A-${maxOptionLetter}; PGK/MCMA: beberapa huruf dipisah koma misal A,C,D; B-S: B atau S; Menjodohkan: pasangan teks; Uraian Singkat: teks 1-5 kata; Esai: teks jawaban siswa. Kosong "" jika tidak diisi.`,
+                description: `PG: 1 huruf A-${maxOptionLetter}; PGK/MCMA: semua huruf terpilih dipisah koma misal A,C,D; B-S: B atau S; Menjodohkan: pasangan teks; Uraian Singkat: teks 1-5 kata; Esai: teks jawaban siswa. Kosong "" jika tidak diisi.`,
               },
             },
-            required: ['number', 'selected'],
+            required: ['slotIndex', 'number', 'bubblePositionCheck', 'selected'],
           },
         },
       },
-      required: ['sheetDetected', 'studentName', 'detectedAnswers'],
+      required: ['sheetDetected', 'layoutAnalysis', 'studentName', 'detectedAnswers'],
     };
+
+    const omrSystemInstruction =
+      'Anda adalah mesin Optical Mark Recognition (OMR) presisi tinggi. ' +
+      'Kesalahan paling fatal pada pembacaan LJK adalah menggeser indeks huruf bulatan (misal bulatan ke-2 B terbaca A). ' +
+      'Selalu hitung posisi bulatan secara berurutan dari kiri ke kanan pada setiap baris: posisi ke-1 = A, posisi ke-2 = B, posisi ke-3 = C, posisi ke-4 = D, posisi ke-5 = E. ' +
+      'Gunakan dua petunjuk visual sekaligus: (1) indeks horizontal bulatan dari kiri ke kanan, dan (2) huruf tercetak yang MASIH TERLIHAT pada bulatan kosong di sebelahnya (misal jika bulatan ke-1 masih memperlihatkan huruf A terang dan bulatan ke-2 tertutup arsiran gelap, maka jawabannya PASTI B, bukan A). ' +
+      'Jangan pernah menganggap nomor soal tercetak atau garis tepi kotak sebagai bulatan A yang dihitamkan.';
 
     const scanParts = [
       {
@@ -579,23 +657,36 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       },
       {
         text:
-          `Anda adalah mesin Optical Mark Recognition (OMR) & pembaca lembar jawaban presisi tinggi untuk KAI LJK SCANNER. ` +
-          `Konfigurasi acuan memiliki ${totalQuestions} soal dengan opsi A s/d ${maxOptionLetter}. Rincian tipe soal: [${questionSpecSummary}].\n` +
-          `Elemen Scan Prioritas yang diminta pengguna: ${scanElements.join(', ')}.\n` +
-          `Tugas Anda:\n` +
-          `1. Pastikan gambar menunjukkan lembar jawaban yang terbaca (sheetDetected).\n` +
-          `2. Ekstrak elemen identitas yang diminta: ${requestedFieldsLabel || 'Nama jika tersedia'}.\n` +
+          `Lakukan pembacaan OMR presisi tinggi pada gambar LJK ini untuk KAI LJK SCANNER.\n` +
+          `Acuan memiliki ${totalQuestions} butir soal (opsi maksimal A s/d ${maxOptionLetter}).\n` +
+          (hasRepeatingNumbers
+            ? `CATATAN PENOMORAN MENGULANG: Pada LJK ini nomor soal dapat mengulang dari 1 untuk setiap tipe/bagian soal. Cocokkan setiap baris secara ketat dengan Slot dan Tipe Soal berikut:\n[${questionSpecSummary}]\n`
+            : `Daftar Slot & Tipe Soal:\n[${questionSpecSummary}]\n`) +
+          `Elemen Scan Prioritas: ${scanElements.join(', ')}.\n` +
+          `PROSEDUR PEMBACAAN WAJIB:\n` +
+          `1. Isi layoutAnalysis terlebih dahulu: identifikasi pembagian kolom nomor soal dan posisi header/kolom opsi A..${maxOptionLetter} dari kiri ke kanan.\n` +
+          `2. Periksa tiap baris nomor secara individual tanpa menggeser baris. Pada setiap baris, amati seluruh bulatan dari kiri ke kanan (1=A, 2=B, 3=C, 4=D, 5=E...).\n` +
+          `3. Bandingkan kepekatan isi bulatan dan huruf yang masih terlihat: bulatan yang masih menampakkan huruf tercetak dengan latar putih adalah KOSONG; bulatan yang tertutup pensil/tinta/silang/centang (walau tipis) adalah TERISI. Tulis hasil pengecekan posisi tersebut di bubblePositionCheck sebelum menentukan selected.\n` +
+          `4. Jika ada bekas hapusan samar di satu bulatan dan arsiran jauh lebih gelap di bulatan lain pada baris yang sama, pilih bulatan yang terisi lebih gelap/jelas.\n` +
+          `5. Ekstrak elemen identitas yang diminta: ${requestedFieldsLabel || 'Nama jika tersedia'}.\n` +
           (scanAnswers
-            ? `3. Baca jawaban peserta tiap nomor 1 s/d ${totalQuestions} sesuai tipenya:\n` +
-              `   - PG: 1 huruf yang dihitamkan/silang (A-${maxOptionLetter}). Jika 2 bulatan diisi di soal PG, kembalikan "GANDA".\n` +
-              `   - PGK / MCMA: bisa lebih dari 1 bulatan diisi; kembalikan semua huruf yang diisi dipisah koma (misal "A,C,D").\n` +
+            ? `6. Kembalikan seluruh ${totalQuestions} slot berurutan (slotIndex 1..${totalQuestions}) dengan aturan:\n` +
+              `   - PG: tepat 1 huruf terisi (A-${maxOptionLetter}). Kembalikan "GANDA" hanya jika 2+ bulatan sama-sama dihitamkan penuh.\n` +
+              `   - PGK / MCMA: periksa seluruh opsi pada baris tersebut dan kembalikan semua huruf yang diisi dipisah koma (misal "A,C,D").\n` +
               `   - B-S: kembalikan "B" atau "S".\n` +
-              `   - Menjodohkan / Uraian Singkat (1-5 kata) / Esai: transkripsikan jawaban tulisan tangan siswa dengan akurat.`
-            : `3. Fokus utama pada identitas; jika jawaban terlihat tetap sertakan pada detectedAnswers.`),
+              `   - Menjodohkan / Uraian Singkat (1-5 kata) / Esai: transkripsikan tulisan tangan siswa dengan akurat.\n` +
+              `   - Jika benar-benar kosong tidak ada tanda sama sekali, kembalikan "".`
+            : `6. Fokus utama pada identitas; jika jawaban terlihat tetap sertakan pada detectedAnswers.`),
       },
     ];
 
-    const response = await generateStructuredJson(ai, scanParts, scanSchema);
+    const response = await generateStructuredJson(
+      ai,
+      scanParts,
+      scanSchema,
+      ThinkingLevel.HIGH,
+      omrSystemInstruction
+    );
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as {
       sheetDetected?: boolean;
@@ -607,7 +698,12 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       birthDate?: string;
       packageCode?: string;
       hasSignature?: boolean;
-      detectedAnswers?: Array<{ number?: number; selected?: string }>;
+      detectedAnswers?: Array<{
+        slotIndex?: number;
+        number?: number;
+        questionType?: string;
+        selected?: string;
+      }>;
     };
 
     if (parsed.sheetDetected === false) {
@@ -618,14 +714,35 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       return;
     }
 
-    const rawAnswerMap = new Map<number, string>();
+    const slotAnswerMap = new Map<number, string>();
+    const typedNumAnswerMap = new Map<string, string>();
+    const numAnswerMap = new Map<number, string>();
+
     if (Array.isArray(parsed.detectedAnswers)) {
-      for (const item of parsed.detectedAnswers) {
+      parsed.detectedAnswers.forEach((item, arrIdx) => {
+        const cleanSel = (item.selected || '').trim().slice(0, 300);
+        const slot = Math.round(Number(item.slotIndex) || 0);
         const num = Math.round(Number(item.number) || 0);
-        if (num >= 1 && num <= totalQuestions) {
-          rawAnswerMap.set(num, (item.selected || '').trim().slice(0, 300));
+        const normType = item.questionType ? normalizeQuestionType(item.questionType) : '';
+
+        if (slot >= 1 && slot <= totalQuestions) {
+          slotAnswerMap.set(slot, cleanSel);
+        } else if (parsed.detectedAnswers?.length === totalQuestions) {
+          slotAnswerMap.set(arrIdx + 1, cleanSel);
         }
-      }
+
+        if (num >= 1) {
+          if (normType) {
+            const key = `${normType}::${num}`;
+            if (!typedNumAnswerMap.has(key)) {
+              typedNumAnswerMap.set(key, cleanSel);
+            }
+          }
+          if (!numAnswerMap.has(num)) {
+            numAnswerMap.set(num, cleanSel);
+          }
+        }
+      });
     }
 
     let correctCount = 0;
@@ -635,36 +752,50 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
     let maxPoints = 0;
     const missedNumbers: number[] = [];
 
-    const gradedAnswers = body.template.answerKey.slice(0, totalQuestions).map((keyItem, idx) => {
-      const num = Math.round(Number(keyItem.number) || idx + 1);
+    const gradedAnswers = keySlice.map((keyItem, idx) => {
+      const slot = idx + 1;
+      const num = Math.round(Number(keyItem.number) || slot);
       const qType = normalizeQuestionType(keyItem.type);
       const correctAnsRaw = (keyItem.answer || '').trim();
-      const rawSelected = rawAnswerMap.get(num) || '';
-      const pts = Number(keyItem.points ?? 1) || 1;
+      const rawSelected =
+        slotAnswerMap.get(slot) ??
+        typedNumAnswerMap.get(`${qType}::${num}`) ??
+        (!hasRepeatingNumbers ? numAnswerMap.get(num) : undefined) ??
+        '';
+      const pts = Number(keyItem.points ?? 1) > 0 ? Number(keyItem.points) : 1;
 
       let selectedDisplay = rawSelected;
       let isCorrect = false;
+      let itemEarned = 0;
+      let itemMax = roundScore(pts);
+      let mcmaMatchedCount: number | undefined;
+      let mcmaKeyCount: number | undefined;
 
       if (qType === 'PGK / MCMA') {
-        selectedDisplay = normalizeMultiAnswer(rawSelected);
-        const normKey = normalizeMultiAnswer(correctAnsRaw);
-        const keyOptions = normKey ? normKey.split(',').filter(Boolean) : [];
-        const questionMax = keyOptions.length > 0 ? keyOptions.length * pts : pts;
-        maxPoints += questionMax;
+        const keyOptions = parseMcmaLetters(correctAnsRaw);
+        const selectedOptions = parseMcmaLetters(rawSelected);
+        selectedDisplay = selectedOptions.join(',');
+        const keyCount = keyOptions.length;
+        itemMax = roundScore(keyCount > 0 ? keyCount * pts : pts);
+        maxPoints += itemMax;
+        mcmaKeyCount = keyCount;
 
-        if (!rawSelected) {
+        if (selectedOptions.length === 0) {
+          mcmaMatchedCount = 0;
           blankCount += 1;
           missedNumbers.push(num);
         } else {
-          const selectedOptions = selectedDisplay ? selectedDisplay.split(',').filter(Boolean) : [];
-          const matchedCount = selectedOptions.filter((opt) => keyOptions.includes(opt)).length;
-          const wrongSelectedCount = selectedOptions.filter((opt) => !keyOptions.includes(opt)).length;
+          const rawMatches = selectedOptions.filter((opt) => keyOptions.includes(opt)).length;
+          const excessSelections = Math.max(0, selectedOptions.length - keyCount);
+          const matchedCount = keyCount > 0 ? Math.max(0, rawMatches - excessSelections) : 0;
+          mcmaMatchedCount = matchedCount;
+          itemEarned = roundScore(matchedCount * pts);
 
-          earnedPoints += matchedCount * pts;
+          earnedPoints += itemEarned;
           isCorrect = Boolean(
-            keyOptions.length > 0 &&
-              matchedCount === keyOptions.length &&
-              wrongSelectedCount === 0
+            keyCount > 0 &&
+              matchedCount === keyCount &&
+              selectedOptions.length === keyCount
           );
 
           if (isCorrect) {
@@ -675,7 +806,7 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
           }
         }
       } else {
-        maxPoints += pts;
+        maxPoints += itemMax;
 
         if (!rawSelected) {
           blankCount += 1;
@@ -686,7 +817,8 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
           isCorrect = Boolean(correctAnsRaw && selectedDisplay === correctAnsRaw.toUpperCase());
           if (isCorrect) {
             correctCount += 1;
-            earnedPoints += pts;
+            itemEarned = roundScore(pts);
+            earnedPoints += itemEarned;
           } else {
             wrongCount += 1;
             missedNumbers.push(num);
@@ -702,7 +834,8 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
           isCorrect = Boolean(normKey && selectedDisplay === normKey);
           if (isCorrect) {
             correctCount += 1;
-            earnedPoints += pts;
+            itemEarned = roundScore(pts);
+            earnedPoints += itemEarned;
           } else {
             wrongCount += 1;
             missedNumbers.push(num);
@@ -718,7 +851,8 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
           isCorrect = Boolean(normSel && acceptedVariants.includes(normSel));
           if (isCorrect) {
             correctCount += 1;
-            earnedPoints += pts;
+            itemEarned = roundScore(pts);
+            earnedPoints += itemEarned;
           } else {
             wrongCount += 1;
             missedNumbers.push(num);
@@ -730,7 +864,8 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
             normalizeTextForCompare(selectedDisplay) === normalizeTextForCompare(correctAnsRaw);
           if (isCorrect) {
             correctCount += 1;
-            earnedPoints += pts;
+            itemEarned = roundScore(pts);
+            earnedPoints += itemEarned;
           } else {
             wrongCount += 1;
             missedNumbers.push(num);
@@ -748,10 +883,12 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
             isCorrect = ratio >= 0.5;
             if (isCorrect) {
               correctCount += 1;
-              earnedPoints += pts;
+              itemEarned = roundScore(pts);
+              earnedPoints += itemEarned;
             } else if (ratio > 0) {
               wrongCount += 1;
-              earnedPoints += pts * ratio;
+              itemEarned = roundScore(pts * ratio);
+              earnedPoints += itemEarned;
               missedNumbers.push(num);
             } else {
               wrongCount += 1;
@@ -770,6 +907,10 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
         correctAnswer: correctAnsRaw,
         isCorrect,
         questionType: qType,
+        earnedPoints: itemEarned,
+        maxPoints: itemMax,
+        ...(mcmaMatchedCount !== undefined ? { matchedCount: mcmaMatchedCount } : {}),
+        ...(mcmaKeyCount !== undefined ? { keyCount: mcmaKeyCount } : {}),
       };
     });
 
@@ -839,9 +980,86 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+    app.get('/@vite/client', async (req: Request, res: Response, next) => {
+      try {
+        const result = await vite.transformRequest(req.originalUrl || '/@vite/client');
+        if (result?.code) {
+          const patched = result.code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled */'
+            )
+            .replace(
+              'throw new SendBeforeConnectError("send was called before connect");',
+              'return;'
+            )
+            .replace(
+              'throw new SendBeforeConnectError("invoke was called before connect");',
+              'return void 0;'
+            );
+          res.type('application/javascript').send(patched);
+          return;
+        }
+      } catch {
+        // Fall through to default Vite middleware on unexpected transform error
+      }
+      next();
+    });
+
+    app.get('/dev-sw.js', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.type('application/javascript').send(`
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const cacheNames = await caches.keys();
+      await Promise.all(cacheNames.map((name) => caches.delete(name)));
+    } catch {}
+    try {
+      await self.registration.unregister();
+    } catch {}
+    try {
+      const clients = await self.clients.matchAll({ type: 'window' });
+      clients.forEach((client) => client.navigate(client.url));
+    } catch {}
+  })());
+});
+`);
+    });
+
+    app.get('/manifest.webmanifest', (_req: Request, res: Response) => {
+      res.type('application/manifest+json').send(
+        JSON.stringify({
+          id: '/',
+          name: 'KAI LJK SCANNER',
+          short_name: 'KAI LJK',
+          description:
+            'Alat pindai Lembar Jawaban Komputer yang lengkap dengan penyimpanan perangkat dan mode offline.',
+          theme_color: '#0284C7',
+          background_color: '#F4F6F9',
+          display: 'standalone',
+          start_url: '/',
+          scope: '/',
+          icons: [
+            { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        })
+      );
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');

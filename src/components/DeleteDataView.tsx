@@ -66,12 +66,12 @@ export function DeleteDataView({
     try {
       await onDeletePermanent(targetCounts.scanIds, targetCounts.templateIds);
       setDeletedSuccess(
-        `Berhasil menghapus secara permanen ${targetCounts.scanIds.length} hasil scan LJK dan ${targetCounts.templateIds.length} kunci jawaban dari database server.`
+        `Berhasil menghapus secara permanen ${targetCounts.scanIds.length} hasil scan LJK dan ${targetCounts.templateIds.length} kunci jawaban dari database perangkat.`
       );
       setAcknowledged(false);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Gagal menghapus data dari database server.'
+        err instanceof Error ? err.message : 'Gagal menghapus data dari database perangkat.'
       );
     } finally {
       setIsDeleting(false);
@@ -87,7 +87,7 @@ export function DeleteDataView({
             Hapus Data Permanen
           </h1>
           <p className="text-xs text-slate-500">
-            Penghapusan data memerlukan konfirmasi keamanan sebelum dieksekusi di server.
+            Penghapusan data memerlukan konfirmasi keamanan sebelum dieksekusi di penyimpanan perangkat.
           </p>
         </div>
       </div>
@@ -111,7 +111,7 @@ export function DeleteDataView({
           <div className="text-xs text-red-800 space-y-1">
             <div className="font-semibold text-sm">Peringatan Keamanan Penghapusan Permanen</div>
             <p className="leading-relaxed">
-              Tindakan ini menghapus data yang terekam dalam database Firebase Firestore secara
+              Tindakan ini menghapus data yang tersimpan pada database lokal perangkat secara
               permanen dan tidak dapat dikembalikan. Pastikan Anda telah mengekspor laporan Excel
               jika masih membutuhkan arsip nilai siswa.
             </p>
@@ -187,10 +187,10 @@ export function DeleteDataView({
               />
               <div>
                 <div className="text-sm font-semibold text-slate-900">
-                  Hapus Seluruh Data Server ({templates.length} Kunci Jawaban & {scans.length} Hasil Scan)
+                  Hapus Seluruh Data Perangkat ({templates.length} Kunci Jawaban & {scans.length} Hasil Scan)
                 </div>
                 <div className="text-xs text-slate-500 mt-0.5">
-                  Membersihkan seluruh kunci jawaban dan data pemindaian siswa.
+                  Membersihkan seluruh kunci jawaban dan data pemindaian siswa dari perangkat ini.
                 </div>
               </div>
             </label>

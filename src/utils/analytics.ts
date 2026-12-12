@@ -80,19 +80,43 @@ export function computeItemAnalysis(
 
   const analyses: ItemAnalysis[] = [];
 
+  const resolveScanAnswer = (
+    scan: ScanResult,
+    slotIdx: number,
+    keyInfo: LjkTemplate['answerKey'][number] | undefined,
+    fallbackNum: number
+  ) => {
+    const bySlot = scan.answers[slotIdx];
+    if (bySlot) {
+      if (!keyInfo || (bySlot.number === keyInfo.number && (!bySlot.questionType || bySlot.questionType === keyInfo.type))) {
+        return bySlot;
+      }
+      if (!scan.answers.some((a) => a.number === keyInfo.number && a.questionType === keyInfo.type)) {
+        return bySlot;
+      }
+    }
+    if (keyInfo) {
+      const byNumAndType = scan.answers.find(
+        (a) => a.number === keyInfo.number && a.questionType === keyInfo.type
+      );
+      if (byNumAndType) return byNumAndType;
+    }
+    return scan.answers.find((a) => a.number === fallbackNum);
+  };
+
   for (let i = 0; i < maxQuestions; i++) {
-    const qNum = i + 1;
-    const keyInfo = template?.answerKey.find((k) => k.number === qNum);
+    const keyInfo = template?.answerKey[i];
+    const qNum = keyInfo?.number ?? scans[0]?.answers[i]?.number ?? i + 1;
 
     let correctCount = 0;
     let wrongCount = 0;
     let blankCount = 0;
     let detectedCorrectAnswer = keyInfo?.answer || '';
-    let detectedType = keyInfo?.type || 'PG';
+    let detectedType = keyInfo?.type || scans[0]?.answers[i]?.questionType || 'PG';
     const optionDistribution: Record<string, number> = {};
 
     for (const scan of scans) {
-      const ans = scan.answers.find((a) => a.number === qNum);
+      const ans = resolveScanAnswer(scan, i, keyInfo, qNum);
       if (!ans) {
         blankCount += 1;
         optionDistribution['Kosong'] = (optionDistribution['Kosong'] || 0) + 1;
@@ -128,10 +152,10 @@ export function computeItemAnalysis(
     let discriminationIndex = 0;
     if (sortedByScore.length >= 2) {
       const upperCorrect = upperGroup.filter(
-        (s) => s.answers.find((a) => a.number === qNum)?.isCorrect
+        (s) => resolveScanAnswer(s, i, keyInfo, qNum)?.isCorrect
       ).length;
       const lowerCorrect = lowerGroup.filter(
-        (s) => s.answers.find((a) => a.number === qNum)?.isCorrect
+        (s) => resolveScanAnswer(s, i, keyInfo, qNum)?.isCorrect
       ).length;
       discriminationIndex =
         Math.round(((upperCorrect - lowerCorrect) / groupSize) * 100) / 100;
@@ -212,6 +236,15 @@ export function exportResultsToExcel(
   // Sheet 1: Rekap Nilai Siswa
   const studentRows = scans.map((s, index) => {
     const absorption = getAbsorptionCategory(s.score, s.passed, maxGrade);
+    const computedEarned =
+      s.earnedPoints !== undefined
+        ? s.earnedPoints
+        : s.answers.reduce((acc, a) => acc + (a.earnedPoints ?? (a.isCorrect ? 1 : 0)), 0);
+    const computedMax =
+      s.maxPoints !== undefined
+        ? s.maxPoints
+        : s.answers.reduce((acc, a) => acc + (a.maxPoints ?? 1), 0);
+
     const baseRow: Record<string, string | number> = {
       No: index + 1,
       'Nomor Peserta': s.studentNumber || '-',
@@ -223,14 +256,32 @@ export function exportResultsToExcel(
       Salah: s.wrongCount,
       Kosong: s.blankCount,
       'Total Soal': s.totalQuestions,
+      'Skor Diperoleh': Math.round(computedEarned * 100) / 100,
+      'Skor Maksimal': Math.round(computedMax * 100) / 100,
       'Nilai Akhir': s.score,
       'Status Ketuntasan': s.passed ? 'TUNTAS' : 'BELUM TUNTAS',
       'Kategori Daya Serap': absorption.label,
       'Ringkasan Performa Individu': s.performanceSummary,
     };
 
+    const numFreq = new Map<number, number>();
     for (const ans of s.answers) {
-      baseRow[`Q${ans.number}`] = ans.selected || '-';
+      numFreq.set(ans.number, (numFreq.get(ans.number) || 0) + 1);
+    }
+    const hasDuplicates = Array.from(numFreq.values()).some((c) => c > 1);
+
+    for (const ans of s.answers) {
+      let colName = hasDuplicates
+        ? `Q${ans.number} (${ans.questionType || 'Soal'})`
+        : `Q${ans.number}`;
+      if (Object.prototype.hasOwnProperty.call(baseRow, colName)) {
+        let suffix = 2;
+        while (Object.prototype.hasOwnProperty.call(baseRow, `${colName} #${suffix}`)) {
+          suffix += 1;
+        }
+        colName = `${colName} #${suffix}`;
+      }
+      baseRow[colName] = ans.selected || '-';
     }
     return baseRow;
   });
@@ -251,6 +302,8 @@ export function exportResultsToExcel(
     { wch: 8 },
     { wch: 8 },
     { wch: 10 },
+    { wch: 14 },
+    { wch: 14 },
     { wch: 12 },
     { wch: 16 },
     { wch: 28 },
@@ -320,9 +373,14 @@ export function exportResultsToExcel(
   // Sheet 4: Ringkasan Performa Individu
   const perfRows = scans.map((s, idx) => {
     const absorption = getAbsorptionCategory(s.score, s.passed, maxGrade);
+    const numFreq = new Map<number, number>();
+    for (const a of s.answers) {
+      numFreq.set(a.number, (numFreq.get(a.number) || 0) + 1);
+    }
+    const hasDuplicates = Array.from(numFreq.values()).some((c) => c > 1);
     const wrongNumbers = s.answers
       .filter((a) => !a.isCorrect)
-      .map((a) => a.number)
+      .map((a) => (hasDuplicates ? `${a.number} (${a.questionType})` : String(a.number)))
       .join(', ');
     return {
       No: idx + 1,
