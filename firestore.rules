@@ -65,9 +65,10 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'ownerId', 'templateId', 'templateName', 'studentName', 'studentNumber',
-        'className', 'subject', 'examDate', 'birthDate', 'scanSource', 'answers',
-        'correctCount', 'wrongCount', 'blankCount', 'totalQuestions', 'score',
-        'passed', 'performanceSummary', 'createdAt', 'updatedAt'
+        'className', 'subject', 'examDate', 'birthDate', 'customFields',
+        'scanSource', 'answers', 'correctCount', 'wrongCount', 'blankCount',
+        'totalQuestions', 'earnedPoints', 'maxPoints', 'score', 'passed',
+        'performanceSummary', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.ownerId)
       && data.ownerId == request.auth.uid
@@ -79,6 +80,10 @@ service cloud.firestore {
       && data.subject is string && data.subject.size() <= 100
       && data.examDate is string && data.examDate.size() <= 40
       && data.birthDate is string && data.birthDate.size() <= 40
+      && (!('customFields' in data) || (
+        data.customFields is list && data.customFields.size() <= 25 &&
+        (data.customFields.size() == 0 || data.customFields[0] is map)
+      ))
       && data.scanSource is string && data.scanSource in ['camera_auto', 'camera_manual', 'upload']
       && data.answers is list && data.answers.size() >= 1 && data.answers.size() <= 200
       && data.answers[0] is map
@@ -86,6 +91,8 @@ service cloud.firestore {
       && data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 200
       && data.blankCount is int && data.blankCount >= 0 && data.blankCount <= 200
       && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 200
+      && (!('earnedPoints' in data) || (data.earnedPoints is number && data.earnedPoints >= 0 && data.earnedPoints <= 100000))
+      && (!('maxPoints' in data) || (data.maxPoints is number && data.maxPoints >= 0 && data.maxPoints <= 100000))
       && data.score is number && data.score >= 0 && data.score <= 10000
       && data.passed is bool
       && data.performanceSummary is string && data.performanceSummary.size() <= 500
@@ -116,6 +123,9 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'answerKey', 'totalQuestions', 'status', 'updatedAt'
           ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'layoutBlocks', 'updatedAt'
+          ])
         );
       allow delete: if isVerifiedUser() && isValidId(templateId) && existing().ownerId == request.auth.uid;
     }
@@ -140,8 +150,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'studentName', 'studentNumber', 'className', 'subject', 'examDate',
-          'birthDate', 'answers', 'correctCount', 'wrongCount', 'blankCount',
-          'score', 'passed', 'performanceSummary', 'updatedAt'
+          'birthDate', 'customFields', 'answers', 'correctCount', 'wrongCount',
+          'blankCount', 'earnedPoints', 'maxPoints', 'score', 'passed',
+          'performanceSummary', 'updatedAt'
         ]);
       allow delete: if isVerifiedUser() && isValidId(scanId) && existing().ownerId == request.auth.uid;
     }

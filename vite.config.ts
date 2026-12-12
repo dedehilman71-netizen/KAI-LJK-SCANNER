@@ -25,9 +25,15 @@ export default defineConfig(() => {
           short_name: 'KAI LJK',
           description:
             'Alat pindai Lembar Jawaban Komputer yang lengkap dengan penyimpanan perangkat dan mode offline.',
+          lang: 'id',
+          dir: 'ltr',
           theme_color: '#0284C7',
           background_color: '#F4F6F9',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          orientation: 'any',
+          prefer_related_applications: false,
+          categories: ['education', 'productivity', 'utilities'],
           start_url: '/',
           scope: '/',
           icons: [

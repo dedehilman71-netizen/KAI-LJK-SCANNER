@@ -1,6 +1,7 @@
 export type AppView =
   | 'home'
   | 'template_menu'
+  | 'scan_elements'
   | 'template_builder'
   | 'template_upload'
   | 'template_scan'
@@ -31,64 +32,103 @@ export const QUESTION_TYPES: Array<{ value: QuestionType; label: string; hint: s
 export type TemplateSourceType = 'builder' | 'upload' | 'scan';
 export type TemplateSourceFormat = 'custom' | 'image' | 'pdf' | 'word' | 'excel' | 'camera';
 
-export type ScanElementKey =
-  | 'nama'
-  | 'kelas'
-  | 'nomor_peserta'
-  | 'mata_pelajaran'
-  | 'tanggal_ujian'
-  | 'tanggal_lahir'
-  | 'kode_paket'
-  | 'tanda_tangan'
-  | 'jawaban_peserta';
+export type ScanElementKey = string;
+
+const LEGACY_SCAN_ELEMENT_LABELS: Record<string, string> = {
+  nama: 'Nama Lengkap',
+  kelas: 'Kelas',
+  nomor_peserta: 'Nomor Peserta Ujian',
+  mata_pelajaran: 'Mata Pelajaran',
+  tanggal_ujian: 'Tanggal Ujian',
+  tanggal_lahir: 'Tanggal Lahir',
+  kode_paket: 'Kode Paket Soal',
+  tanda_tangan: 'Tanda Tangan Peserta',
+  jawaban_peserta: 'Jawaban Peserta',
+};
+
+export const SCAN_ELEMENT_SUGGESTIONS: string[] = [
+  'Nama Lengkap',
+  'Kelas',
+  'Nomor Peserta Ujian',
+  'Mata Pelajaran',
+  'Tanggal Ujian',
+  'Tanggal Lahir',
+  'Kode Paket Soal',
+  'Tanda Tangan Peserta',
+  'Jawaban Peserta',
+  'NISN',
+  'Ruang Ujian',
+];
 
 export const DEFAULT_SCAN_ELEMENTS: ScanElementKey[] = [
-  'nama',
-  'kelas',
-  'nomor_peserta',
-  'mata_pelajaran',
-  'jawaban_peserta',
+  'Nama Lengkap',
+  'Kelas',
+  'Nomor Peserta Ujian',
+  'Mata Pelajaran',
+  'Jawaban Peserta',
 ];
+
+export function formatScanElementLabel(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return LEGACY_SCAN_ELEMENT_LABELS[trimmed] || trimmed;
+}
+
+export function normalizeScanElementList(rawList: unknown): ScanElementKey[] {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of rawList) {
+    const label = formatScanElementLabel(String(item || '')).slice(0, 60);
+    if (!label) continue;
+    const dedupeKey = label.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    result.push(label);
+    if (result.length >= 25) break;
+  }
+  return result;
+}
 
 export const SCAN_ELEMENT_OPTIONS: Array<{
   key: ScanElementKey;
   label: string;
   description: string;
 }> = [
-  { key: 'nama', label: 'Nama Lengkap', description: 'Nama lengkap peserta ujian pada LJK' },
-  { key: 'kelas', label: 'Kelas', description: 'Kelas atau rombongan belajar peserta' },
+  { key: 'Nama Lengkap', label: 'Nama Lengkap', description: 'Nama lengkap peserta ujian pada LJK' },
+  { key: 'Kelas', label: 'Kelas', description: 'Kelas atau rombongan belajar peserta' },
   {
-    key: 'nomor_peserta',
+    key: 'Nomor Peserta Ujian',
     label: 'Nomor Peserta Ujian',
     description: 'Nomor induk / bulatan nomor peserta ujian',
   },
   {
-    key: 'mata_pelajaran',
+    key: 'Mata Pelajaran',
     label: 'Mata Pelajaran',
     description: 'Nama mata pelajaran yang tertulis pada LJK',
   },
   {
-    key: 'tanggal_ujian',
+    key: 'Tanggal Ujian',
     label: 'Tanggal Ujian',
     description: 'Tanggal pelaksanaan ujian pada lembar LJK',
   },
   {
-    key: 'tanggal_lahir',
+    key: 'Tanggal Lahir',
     label: 'Tanggal Lahir',
     description: 'Tanggal lahir peserta (jika tercantum di LJK)',
   },
   {
-    key: 'kode_paket',
+    key: 'Kode Paket Soal',
     label: 'Kode Paket Soal',
     description: 'Kode paket/versi soal (misal A, B, C, atau D)',
   },
   {
-    key: 'tanda_tangan',
+    key: 'Tanda Tangan Peserta',
     label: 'Tanda Tangan Peserta',
     description: 'Verifikasi keberadaan tanda tangan peserta',
   },
   {
-    key: 'jawaban_peserta',
+    key: 'Jawaban Peserta',
     label: 'Jawaban Peserta',
     description: 'Bulatan atau isian jawaban soal siswa',
   },
@@ -161,12 +201,8 @@ export function getTemplateConfigMeta(template?: { layoutBlocks?: LayoutBlock[] 
   numberingMode: QuestionNumberingMode;
 } {
   const metaBlock = template?.layoutBlocks?.find((b) => b.id === 'cfg_scan_meta');
-  const rawElements = metaBlock?.config?.scanElements;
-  const validKeys = new Set<ScanElementKey>(SCAN_ELEMENT_OPTIONS.map((o) => o.key));
-  const scanElements =
-    Array.isArray(rawElements) && rawElements.length > 0
-      ? rawElements.filter((k): k is ScanElementKey => validKeys.has(k))
-      : [...DEFAULT_SCAN_ELEMENTS];
+  const normalized = normalizeScanElementList(metaBlock?.config?.scanElements);
+  const scanElements = normalized.length > 0 ? normalized : [...DEFAULT_SCAN_ELEMENTS];
   const rawMax = Number(metaBlock?.config?.maxGrade);
   const maxGrade =
     Number.isFinite(rawMax) && rawMax > 0 ? Math.min(10000, rawMax) : 100;
@@ -174,7 +210,7 @@ export function getTemplateConfigMeta(template?: { layoutBlocks?: LayoutBlock[] 
   const numberingMode: QuestionNumberingMode =
     rawMode === 'mengulang' ? 'mengulang' : 'berlanjut';
   return {
-    scanElements: scanElements.length > 0 ? scanElements : [...DEFAULT_SCAN_ELEMENTS],
+    scanElements,
     maxGrade,
     semester: String(metaBlock?.config?.semester || '').trim(),
     year: String(metaBlock?.config?.year || '').trim(),
@@ -194,10 +230,9 @@ export function applyTemplateConfigMeta(
 ): LayoutBlock[] {
   const existing = blocks.find((b) => b.id === 'cfg_scan_meta');
   const currentMeta = getTemplateConfigMeta({ layoutBlocks: blocks });
+  const normalizedInput = meta.scanElements ? normalizeScanElementList(meta.scanElements) : [];
   const nextScanElements =
-    meta.scanElements && meta.scanElements.length > 0
-      ? meta.scanElements
-      : currentMeta.scanElements;
+    normalizedInput.length > 0 ? normalizedInput : currentMeta.scanElements;
   const nextMaxGrade =
     meta.maxGrade && meta.maxGrade > 0
       ? Math.min(10000, Number(meta.maxGrade))
@@ -272,6 +307,11 @@ export interface GradedAnswer {
   keyCount?: number;
 }
 
+export interface ScanCustomField {
+  label: string;
+  value: string;
+}
+
 export interface ScanResult {
   id: string;
   ownerId: string;
@@ -283,6 +323,7 @@ export interface ScanResult {
   subject: string;
   examDate: string;
   birthDate: string;
+  customFields?: ScanCustomField[];
   scanSource: 'camera_auto' | 'camera_manual' | 'upload';
   answers: GradedAnswer[];
   correctCount: number;

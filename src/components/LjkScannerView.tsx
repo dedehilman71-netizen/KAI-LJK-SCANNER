@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardEdit,
+  Flashlight,
   Loader2,
   Pause,
   Play,
@@ -15,10 +16,11 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  formatScanElementLabel,
   getTemplateConfigMeta,
-  SCAN_ELEMENT_OPTIONS,
   type GradedAnswer,
   type LjkTemplate,
+  type ScanCustomField,
   type ScanElementKey,
   type ScanResult,
 } from '../types/ljk';
@@ -239,6 +241,8 @@ export function LjkScannerView({
   const isOnline = useOnlineStatus();
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [autoScan, setAutoScan] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>(
@@ -249,6 +253,7 @@ export function LjkScannerView({
   const [batchProgress, setBatchProgress] = useState<string | null>(null);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingValue, setEditingValue] = useState<string>('');
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const [manualInputOpen, setManualInputOpen] = useState(false);
   const [manualStudentName, setManualStudentName] = useState('');
@@ -272,19 +277,42 @@ export function LjkScannerView({
 
   const startCamera = useCallback(async () => {
     setCameraError(null);
+    setTorchOn(false);
+    setTorchSupported(false);
     try {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          facingMode: 'environment',
+          facingMode: { ideal: 'environment' },
           width: { ideal: 1920 },
           height: { ideal: 1440 },
         },
         audio: false,
       });
       streamRef.current = stream;
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+        const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+          torch?: boolean;
+          focusMode?: string[];
+        };
+        if (caps.torch) {
+          setTorchSupported(true);
+        }
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+          videoTrack
+            .applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+            })
+            .catch(() => {
+              // Ignore if browser does not allow focus constraint adjustment
+            });
+        }
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
@@ -297,10 +325,25 @@ export function LjkScannerView({
       setCameraReady(false);
       setAutoScan(false);
       setCameraError(
-        'Kamera perangkat tidak terdeteksi atau izin ditolak. Anda tetap dapat mengunggah foto LJK untuk dipindai otomatis.'
+        'Kamera langsung tidak aktif atau izin ditolak. Gunakan tombol "Kamera HP" atau "Unggah Foto" di atas.'
       );
     }
   }, []);
+
+  const toggleTorch = useCallback(async () => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+      setTorchOn(false);
+    }
+  }, [torchOn]);
 
   useEffect(() => {
     startCamera();
@@ -310,6 +353,48 @@ export function LjkScannerView({
       }
     };
   }, [startCamera]);
+
+  // Keep Android screen awake while camera scanner is active & recover ended stream on resume
+  useEffect(() => {
+    const requestWakeLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (cameraReady && document.visibilityState === 'visible' && nav.wakeLock) {
+          if (wakeLockRef.current) {
+            await wakeLockRef.current.release().catch(() => {});
+          }
+          wakeLockRef.current = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // WakeLock optional on older WebViews
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+        const track = streamRef.current?.getVideoTracks()[0];
+        if (!track || track.readyState === 'ended') {
+          startCamera();
+        }
+      } else if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+
+    requestWakeLock();
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [cameraReady, startCamera]);
 
   const performScan = useCallback(
     async (
@@ -394,6 +479,9 @@ export function LjkScannerView({
           subject: data.subject || activeTemplate.subject || '',
           examDate: data.examDate || new Date().toISOString().slice(0, 10),
           birthDate: data.birthDate || '',
+          ...(Array.isArray(data.customFields) && data.customFields.length > 0
+            ? { customFields: data.customFields as ScanCustomField[] }
+            : {}),
           scanSource,
           answers: data.answers as GradedAnswer[],
           correctCount: data.correctCount,
@@ -410,10 +498,25 @@ export function LjkScannerView({
         setLatestScan(saved);
         setEditingIndex(null);
         onScanSaved(saved);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(45);
+        }
         setStatusMessage(
           `LJK "${saved.studentName}" (Nilai: ${saved.score}) tersimpan di perangkat.`
         );
       } catch (err) {
+        const isNetworkError =
+          (typeof navigator !== 'undefined' && !navigator.onLine) ||
+          err instanceof TypeError ||
+          (err instanceof Error && /failed to fetch|network/i.test(err.message));
+        if (isNetworkError) {
+          setAutoScan(false);
+          setManualInputOpen(true);
+          setErrorMsg(
+            'Koneksi internet terputus. Gunakan Input Manual untuk tetap menilai dan menyimpan ke perangkat (otomatis tersinkron saat online).'
+          );
+          return 'abort_batch';
+        }
         const msg = err instanceof Error ? err.message : 'Terjadi kesalahan pemindaian.';
         setErrorMsg(msg);
         const status = (err as { status?: number })?.status;
@@ -565,6 +668,9 @@ export function LjkScannerView({
       setLatestScan(saved);
       setEditingIndex(null);
       onScanSaved(saved);
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(35);
+      }
       setManualStudentName('');
       setManualStudentNumber('');
       setManualDraftAnswers(Array.from({ length: activeTemplate.answerKey.length }, () => ''));
@@ -672,19 +778,17 @@ export function LjkScannerView({
             </h1>
             <p className="text-xs text-slate-500 truncate">
               Elemen Scan:{' '}
-              {SCAN_ELEMENT_OPTIONS.filter((o) => activeElements.includes(o.key))
-                .map((o) => o.label)
-                .join(', ')}{' '}
+              {activeElements.map((el) => formatScanElementLabel(el)).filter(Boolean).join(', ')}{' '}
               · Nilai Maks: {activeMaxGrade}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
           <select
             value={activeTemplate?.id || ''}
             onChange={(e) => onSelectTemplate(e.target.value)}
-            className="flex-1 sm:flex-none px-3 min-h-[44px] rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0284C7]"
+            className="w-full sm:w-auto sm:min-w-[200px] px-3 min-h-[44px] rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0284C7]"
           >
             {templates.length === 0 && <option value="">Belum ada konfigurasi</option>}
             {templates.map((tpl) => (
@@ -694,7 +798,23 @@ export function LjkScannerView({
             ))}
           </select>
 
-          <label className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0">
+          <label className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-emerald-200 bg-emerald-50/70 text-xs font-semibold text-[#059669] hover:bg-emerald-100/70 cursor-pointer shrink-0">
+            <Camera className="w-4 h-4" />
+            <span>Kamera HP</span>
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => {
+                const picked = e.target.files ? Array.from(e.target.files) : [];
+                e.target.value = '';
+                handleBatchUpload(picked);
+              }}
+              className="hidden"
+            />
+          </label>
+
+          <label className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0">
             <Upload className="w-4 h-4" />
             <span>Unggah Foto</span>
             <input
@@ -714,7 +834,7 @@ export function LjkScannerView({
             type="button"
             onClick={() => setManualInputOpen((v) => !v)}
             disabled={!activeTemplate}
-            className={`inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border text-xs font-semibold cursor-pointer shrink-0 transition-colors disabled:opacity-45 ${
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border text-xs font-semibold cursor-pointer shrink-0 transition-colors disabled:opacity-45 ${
               manualInputOpen
                 ? 'bg-[#0284C7] border-[#0284C7] text-white'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -816,29 +936,45 @@ export function LjkScannerView({
                 {batchProgress || statusMessage}
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className={`grid gap-2.5 ${torchSupported ? 'grid-cols-3' : 'grid-cols-2'}`}>
                 <button
                   type="button"
                   onClick={() => setAutoScan((v) => !v)}
                   disabled={!cameraReady}
-                  className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[46px] rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[48px] rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
                     autoScan
                       ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'
                       : 'bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700'
                   }`}
                 >
                   {autoScan ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                  {autoScan ? 'Jeda Auto-Scan' : 'Auto-Scan'}
+                  <span className="truncate">{autoScan ? 'Jeda Auto' : 'Auto-Scan'}</span>
                 </button>
+
+                {torchSupported && (
+                  <button
+                    type="button"
+                    onClick={toggleTorch}
+                    disabled={!cameraReady}
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 min-h-[48px] rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                      torchOn
+                        ? 'bg-yellow-400 text-slate-950 border border-yellow-300'
+                        : 'bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700'
+                    }`}
+                  >
+                    <Flashlight className="w-4 h-4" />
+                    <span>{torchOn ? 'Flash On' : 'Flash'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
                   onClick={handleManualCapture}
                   disabled={!cameraReady || isScanning || !activeTemplate}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[46px] rounded-xl bg-[#059669] text-white text-xs font-semibold hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[48px] rounded-xl bg-[#059669] text-white text-xs font-semibold hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-40 cursor-pointer"
                 >
                   <Zap className="w-4 h-4" />
-                  Scan Manual
+                  <span>Scan Manual</span>
                 </button>
               </div>
             </div>
@@ -858,17 +994,17 @@ export function LjkScannerView({
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                    Input & Penilaian Manual (Offline)
+                    Input & Penilaian Manual
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Semua tipe soal termasuk MCMA otomatis dihitung dan disimpan ke perangkat.
+                    Berjalan online maupun offline; semua tipe soal termasuk MCMA otomatis dinilai.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setManualInputOpen(false)}
                   aria-label="Tutup input manual"
-                  className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] rounded-xl hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -943,7 +1079,7 @@ export function LjkScannerView({
                                     return next;
                                   });
                                 }}
-                                className={`w-7 h-7 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
+                                className={`min-w-[40px] min-h-[40px] px-2 rounded-xl text-xs font-mono font-bold border cursor-pointer ${
                                   active
                                     ? qType === 'PGK / MCMA'
                                       ? 'bg-indigo-600 border-indigo-600 text-white'
@@ -969,7 +1105,7 @@ export function LjkScannerView({
                                   return next;
                                 })
                               }
-                              className={`w-8 h-7 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                              className={`min-w-[42px] min-h-[40px] rounded-xl text-xs font-mono font-bold border cursor-pointer ${
                                 val === opt
                                   ? 'bg-[#059669] border-[#059669] text-white'
                                   : 'bg-white border-slate-300 text-slate-700'
@@ -991,7 +1127,7 @@ export function LjkScannerView({
                             })
                           }
                           placeholder="Jawaban..."
-                          className="w-40 px-2.5 h-8 rounded-lg border border-slate-200 bg-white text-xs"
+                          className="w-40 px-3 min-h-[40px] rounded-xl border border-slate-200 bg-white text-xs"
                         />
                       )}
                     </div>
@@ -1021,7 +1157,7 @@ export function LjkScannerView({
                 <div>
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[#059669]">
                     <CheckCircle2 className="w-4 h-4" />
-                    Tersimpan di Perangkat
+                    {isOnline ? 'Tersimpan & Siap Sinkron' : 'Tersimpan di Perangkat'}
                   </div>
                   <h2 className="mt-1 text-lg font-bold text-slate-900">
                     {latestScan.studentName}
@@ -1030,6 +1166,13 @@ export function LjkScannerView({
                     {latestScan.studentNumber ? `No. ${latestScan.studentNumber} · ` : ''}
                     Kelas {latestScan.className || '-'} · {latestScan.subject || '-'}
                   </p>
+                  {latestScan.customFields && latestScan.customFields.length > 0 && (
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {latestScan.customFields
+                        .map((f) => `${f.label}: ${f.value}`)
+                        .join(' · ')}
+                    </p>
+                  )}
                 </div>
 
                 <div className="text-right shrink-0">
@@ -1223,7 +1366,7 @@ export function LjkScannerView({
                                       setEditingValue(joined);
                                       handleToggleAnswerCorrection(editingIndex, joined);
                                     }}
-                                    className={`w-8 h-8 rounded-lg text-xs font-bold border cursor-pointer ${
+                                    className={`min-w-[40px] min-h-[40px] rounded-xl text-xs font-bold border cursor-pointer ${
                                       active
                                         ? 'bg-[#0284C7] border-[#0284C7] text-white'
                                         : 'bg-white border-slate-200 text-slate-700'
@@ -1237,7 +1380,7 @@ export function LjkScannerView({
                             <button
                               type="button"
                               onClick={() => setEditingIndex(null)}
-                              className="text-xs font-semibold text-[#0284C7] cursor-pointer"
+                              className="min-h-[40px] px-3 rounded-lg text-xs font-semibold text-[#0284C7] hover:bg-sky-50 cursor-pointer"
                             >
                               Selesai
                             </button>
@@ -1249,7 +1392,7 @@ export function LjkScannerView({
                               value={editingValue}
                               onChange={(e) => setEditingValue(e.target.value)}
                               placeholder="Jawaban siswa..."
-                              className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
+                              className="w-full px-3 min-h-[44px] rounded-xl border border-slate-200 bg-white text-xs text-slate-800"
                             />
                             <div className="flex flex-wrap items-center gap-2">
                               <button
@@ -1258,7 +1401,7 @@ export function LjkScannerView({
                                   handleToggleAnswerCorrection(editingIndex, editingValue, true);
                                   setEditingIndex(null);
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-[#059669] text-white text-xs font-semibold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-3 min-h-[42px] rounded-xl bg-[#059669] text-white text-xs font-semibold cursor-pointer"
                               >
                                 <Check className="w-3.5 h-3.5" />
                                 Simpan & Benar
@@ -1269,7 +1412,7 @@ export function LjkScannerView({
                                   handleToggleAnswerCorrection(editingIndex, editingValue, false);
                                   setEditingIndex(null);
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-[#DC2626] text-white text-xs font-semibold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-3 min-h-[42px] rounded-xl bg-[#DC2626] text-white text-xs font-semibold cursor-pointer"
                               >
                                 <X className="w-3.5 h-3.5" />
                                 Simpan & Salah
@@ -1277,7 +1420,7 @@ export function LjkScannerView({
                               <button
                                 type="button"
                                 onClick={() => setEditingIndex(null)}
-                                className="px-2.5 min-h-[34px] rounded-lg border border-slate-200 bg-white text-xs text-slate-600 cursor-pointer"
+                                className="px-3 min-h-[42px] rounded-xl border border-slate-200 bg-white text-xs text-slate-600 cursor-pointer"
                               >
                                 Tutup
                               </button>

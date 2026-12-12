@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -12,7 +13,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { AnswerKeyItem, LayoutBlock, LjkTemplate, ScanResult } from '../types/ljk';
+import type {
+  AnswerKeyItem,
+  LayoutBlock,
+  LjkTemplate,
+  ScanCustomField,
+  ScanResult,
+} from '../types/ljk';
 
 function generateSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -25,27 +32,48 @@ function toDateOrNull(value: unknown): Date | null {
   return null;
 }
 
-export function sanitizeTemplatePayload(
-  uid: string,
-  draft: Omit<LjkTemplate, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
-) {
-  const totalQuestions = Math.max(1, Math.min(200, Math.round(draft.totalQuestions || 20)));
-  const optionsCount = Math.max(2, Math.min(26, Math.round(draft.optionsCount || 5)));
-  const passingGrade = Math.max(0, Math.min(100, Number(draft.passingGrade ?? 75)));
+function stripUndefinedDeep<T>(val: T): T {
+  if (Array.isArray(val)) {
+    return val.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (val && typeof val === 'object' && !(val instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return val;
+}
 
-  const safeBlocks: LayoutBlock[] = (draft.layoutBlocks || []).slice(0, 60).map((b, idx) => ({
-    id: String(b.id || `blk_${idx + 1}`).slice(0, 60),
-    type: b.type,
-    label: String(b.label || 'Blok').slice(0, 120),
-    x: Math.round(Number(b.x) || 0),
-    y: Math.round(Number(b.y) || 0),
-    width: Math.max(40, Math.round(Number(b.width) || 160)),
-    height: Math.max(32, Math.round(Number(b.height) || 48)),
-    ...(b.config ? { config: b.config } : {}),
-  }));
+function sanitizeLayoutBlocks(blocks: LayoutBlock[] | undefined): LayoutBlock[] {
+  return (blocks || []).slice(0, 60).map((b, idx) => {
+    const cleanConfig = b.config ? stripUndefinedDeep(b.config) : undefined;
+    return {
+      id: String(b.id || `blk_${idx + 1}`).slice(0, 60),
+      type: b.type,
+      label: String(b.label || 'Blok').slice(0, 120),
+      x: Math.round(Number(b.x) || 0),
+      y: Math.round(Number(b.y) || 0),
+      width: Math.max(40, Math.round(Number(b.width) || 160)),
+      height: Math.max(32, Math.round(Number(b.height) || 48)),
+      ...(cleanConfig && Object.keys(cleanConfig).length > 0 ? { config: cleanConfig } : {}),
+    };
+  });
+}
 
-  const safeAnswerKey: AnswerKeyItem[] = Array.from({ length: totalQuestions }, (_, idx) => {
-    const existing = draft.answerKey[idx];
+function sanitizeAnswerKey(
+  answerKey: AnswerKeyItem[],
+  totalQuestionsInput?: number
+): AnswerKeyItem[] {
+  const totalQuestions = Math.max(
+    1,
+    Math.min(200, Math.round(totalQuestionsInput || answerKey.length || 1))
+  );
+  return Array.from({ length: totalQuestions }, (_, idx) => {
+    const existing = answerKey[idx];
     return {
       number: Math.round(existing?.number || idx + 1),
       type: String(existing?.type || 'PG').slice(0, 40),
@@ -57,10 +85,22 @@ export function sanitizeTemplatePayload(
         : {}),
     };
   });
+}
+
+export function sanitizeTemplatePayload(
+  uid: string,
+  draft: Omit<LjkTemplate, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+) {
+  const totalQuestions = Math.max(1, Math.min(200, Math.round(draft.totalQuestions || 20)));
+  const optionsCount = Math.max(2, Math.min(26, Math.round(draft.optionsCount || 5)));
+  const passingGrade = Math.max(0, Math.min(100, Number(draft.passingGrade ?? 75)));
+
+  const safeBlocks = sanitizeLayoutBlocks(draft.layoutBlocks);
+  const safeAnswerKey = sanitizeAnswerKey(draft.answerKey || [], totalQuestions);
 
   return {
     ownerId: uid,
-    name: String(draft.name || 'Template LJK Baru').trim().slice(0, 120),
+    name: String(draft.name || 'Template LJK Baru').trim().slice(0, 120) || 'Template LJK Baru',
     subject: String(draft.subject || '').trim().slice(0, 100),
     className: String(draft.className || '').trim().slice(0, 60),
     sourceType: draft.sourceType,
@@ -71,6 +111,68 @@ export function sanitizeTemplatePayload(
     layoutBlocks: safeBlocks,
     answerKey: safeAnswerKey,
     status: draft.status,
+  };
+}
+
+export function sanitizeScanPayload(
+  uid: string,
+  payload: Omit<ScanResult, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+) {
+  const rawAnswers = payload.answers && payload.answers.length > 0
+    ? payload.answers
+    : [{ number: 1, selected: '', correctAnswer: '', isCorrect: false, questionType: 'PG' }];
+
+  const safeAnswers = rawAnswers.slice(0, 200).map((a, idx) => ({
+    number: Math.round(a.number || idx + 1),
+    selected: String(a.selected || '').trim().slice(0, 300),
+    correctAnswer: String(a.correctAnswer || '').trim().slice(0, 300),
+    isCorrect: Boolean(a.isCorrect),
+    questionType: String(a.questionType || 'PG').slice(0, 40),
+    ...(a.earnedPoints !== undefined ? { earnedPoints: Number(a.earnedPoints) || 0 } : {}),
+    ...(a.maxPoints !== undefined ? { maxPoints: Number(a.maxPoints) || 0 } : {}),
+    ...(a.matchedCount !== undefined ? { matchedCount: Math.round(Number(a.matchedCount) || 0) } : {}),
+    ...(a.keyCount !== undefined ? { keyCount: Math.round(Number(a.keyCount) || 0) } : {}),
+  }));
+
+  const safeCustomFields: ScanCustomField[] = Array.isArray(payload.customFields)
+    ? payload.customFields
+        .filter((f) => f && f.label?.trim())
+        .slice(0, 25)
+        .map((f) => ({
+          label: String(f.label).trim().slice(0, 60),
+          value: String(f.value || '').trim().slice(0, 120),
+        }))
+    : [];
+
+  return {
+    ownerId: uid,
+    templateId: String(payload.templateId).slice(0, 128),
+    templateName: String(payload.templateName || 'Template LJK').trim().slice(0, 120) || 'Template LJK',
+    studentName: String(payload.studentName || 'Siswa Tanpa Nama').trim().slice(0, 120) || 'Siswa Tanpa Nama',
+    studentNumber: String(payload.studentNumber || '').trim().slice(0, 40),
+    className: String(payload.className || '').trim().slice(0, 60),
+    subject: String(payload.subject || '').trim().slice(0, 100),
+    examDate: String(payload.examDate || '').trim().slice(0, 40),
+    birthDate: String(payload.birthDate || '').trim().slice(0, 40),
+    ...(safeCustomFields.length > 0 ? { customFields: safeCustomFields } : {}),
+    scanSource: payload.scanSource,
+    answers: safeAnswers,
+    correctCount: Math.max(0, Math.min(200, Math.round(payload.correctCount || 0))),
+    wrongCount: Math.max(0, Math.min(200, Math.round(payload.wrongCount || 0))),
+    blankCount: Math.max(0, Math.min(200, Math.round(payload.blankCount || 0))),
+    totalQuestions: Math.max(
+      1,
+      Math.min(200, Math.round(payload.totalQuestions || safeAnswers.length || 1))
+    ),
+    ...(payload.earnedPoints !== undefined
+      ? { earnedPoints: Math.max(0, Math.min(100000, Number(payload.earnedPoints) || 0)) }
+      : {}),
+    ...(payload.maxPoints !== undefined
+      ? { maxPoints: Math.max(0, Math.min(100000, Number(payload.maxPoints) || 0)) }
+      : {}),
+    score: Math.max(0, Math.min(10000, Number(payload.score || 0))),
+    passed: Boolean(payload.passed),
+    performanceSummary: String(payload.performanceSummary || '').slice(0, 500),
   };
 }
 
@@ -131,6 +233,42 @@ export async function createTemplate(
   }
 }
 
+export async function upsertTemplateInCloud(
+  uid: string,
+  template: LjkTemplate
+): Promise<void> {
+  const id = String(template.id).slice(0, 128);
+  const docPath = `ljkTemplates/${id}`;
+  const ref = doc(db, 'ljkTemplates', id);
+  const sanitized = sanitizeTemplatePayload(uid, template);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ...sanitized,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        name: sanitized.name,
+        subject: sanitized.subject,
+        className: sanitized.className,
+        totalQuestions: sanitized.totalQuestions,
+        optionsCount: sanitized.optionsCount,
+        passingGrade: sanitized.passingGrade,
+        layoutBlocks: sanitized.layoutBlocks,
+        answerKey: sanitized.answerKey,
+        status: sanitized.status,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
 export async function updateTemplateAnswerKey(
   templateId: string,
   answerKey: AnswerKeyItem[],
@@ -144,32 +282,12 @@ export async function updateTemplateAnswerKey(
   }
 ): Promise<void> {
   const docPath = `ljkTemplates/${templateId}`;
-  const safeAnswerKey = answerKey.slice(0, 200).map((q, idx) => ({
-    number: Math.round(q.number || idx + 1),
-    type: String(q.type || 'PG').slice(0, 40),
-    answer: String(q.answer || '').trim().slice(0, 300),
-    points: Number(q.points ?? 1) || 1,
-    topic: String(q.topic || '').slice(0, 80),
-    ...(q.optionsCount
-      ? { optionsCount: Math.max(2, Math.min(26, Math.round(q.optionsCount))) }
-      : {}),
-  }));
+  const safeAnswerKey = sanitizeAnswerKey(answerKey, answerKey.length);
   const maxRowOptions = safeAnswerKey.reduce(
     (max, item) => (item.optionsCount && item.optionsCount > max ? item.optionsCount : max),
     0
   );
-  const safeBlocks = extra?.layoutBlocks
-    ? extra.layoutBlocks.slice(0, 60).map((b, idx) => ({
-        id: String(b.id || `blk_${idx + 1}`).slice(0, 60),
-        type: b.type,
-        label: String(b.label || 'Blok').slice(0, 120),
-        x: Math.round(Number(b.x) || 0),
-        y: Math.round(Number(b.y) || 0),
-        width: Math.max(40, Math.round(Number(b.width) || 160)),
-        height: Math.max(32, Math.round(Number(b.height) || 48)),
-        ...(b.config ? { config: b.config } : {}),
-      }))
-    : undefined;
+  const safeBlocks = extra?.layoutBlocks ? sanitizeLayoutBlocks(extra.layoutBlocks) : undefined;
   try {
     await updateDoc(doc(db, 'ljkTemplates', templateId), {
       answerKey: safeAnswerKey,
@@ -199,16 +317,7 @@ export async function updateTemplateLayoutBlocks(
   layoutBlocks: LayoutBlock[]
 ): Promise<void> {
   const docPath = `ljkTemplates/${templateId}`;
-  const safeBlocks = layoutBlocks.slice(0, 60).map((b, idx) => ({
-    id: String(b.id || `blk_${idx + 1}`).slice(0, 60),
-    type: b.type,
-    label: String(b.label || 'Blok').slice(0, 120),
-    x: Math.round(Number(b.x) || 0),
-    y: Math.round(Number(b.y) || 0),
-    width: Math.max(40, Math.round(Number(b.width) || 160)),
-    height: Math.max(32, Math.round(Number(b.height) || 48)),
-    ...(b.config ? { config: b.config } : {}),
-  }));
+  const safeBlocks = sanitizeLayoutBlocks(layoutBlocks);
   try {
     await updateDoc(doc(db, 'ljkTemplates', templateId), {
       layoutBlocks: safeBlocks,
@@ -237,12 +346,17 @@ export async function listScanResults(uid: string): Promise<ScanResult[]> {
         subject: data.subject || '',
         examDate: data.examDate || '',
         birthDate: data.birthDate || '',
+        ...(Array.isArray(data.customFields) && data.customFields.length > 0
+          ? { customFields: data.customFields as ScanCustomField[] }
+          : {}),
         scanSource: data.scanSource || 'camera_manual',
         answers: data.answers || [],
         correctCount: data.correctCount || 0,
         wrongCount: data.wrongCount || 0,
         blankCount: data.blankCount || 0,
         totalQuestions: data.totalQuestions || 1,
+        ...(data.earnedPoints !== undefined ? { earnedPoints: Number(data.earnedPoints) } : {}),
+        ...(data.maxPoints !== undefined ? { maxPoints: Number(data.maxPoints) } : {}),
         score: data.score || 0,
         passed: Boolean(data.passed),
         performanceSummary: data.performanceSummary || '',
@@ -264,34 +378,7 @@ export async function createScanResult(
 ): Promise<ScanResult> {
   const id = generateSafeId('scn');
   const docPath = `scanResults/${id}`;
-  const safeAnswers = (payload.answers || []).slice(0, 200).map((a, idx) => ({
-    number: Math.round(a.number || idx + 1),
-    selected: String(a.selected || '').trim().slice(0, 300),
-    correctAnswer: String(a.correctAnswer || '').trim().slice(0, 300),
-    isCorrect: Boolean(a.isCorrect),
-    questionType: String(a.questionType || 'PG').slice(0, 40),
-  }));
-
-  const sanitized = {
-    ownerId: uid,
-    templateId: String(payload.templateId).slice(0, 128),
-    templateName: String(payload.templateName || 'Template LJK').slice(0, 120),
-    studentName: String(payload.studentName || 'Siswa Tanpa Nama').trim().slice(0, 120),
-    studentNumber: String(payload.studentNumber || '').trim().slice(0, 40),
-    className: String(payload.className || '').trim().slice(0, 60),
-    subject: String(payload.subject || '').trim().slice(0, 100),
-    examDate: String(payload.examDate || '').trim().slice(0, 40),
-    birthDate: String(payload.birthDate || '').trim().slice(0, 40),
-    scanSource: payload.scanSource,
-    answers: safeAnswers,
-    correctCount: Math.max(0, Math.min(200, Math.round(payload.correctCount || 0))),
-    wrongCount: Math.max(0, Math.min(200, Math.round(payload.wrongCount || 0))),
-    blankCount: Math.max(0, Math.min(200, Math.round(payload.blankCount || 0))),
-    totalQuestions: Math.max(1, Math.min(200, Math.round(payload.totalQuestions || safeAnswers.length || 1))),
-    score: Math.max(0, Math.min(10000, Number(payload.score || 0))),
-    passed: Boolean(payload.passed),
-    performanceSummary: String(payload.performanceSummary || '').slice(0, 500),
-  };
+  const sanitized = sanitizeScanPayload(uid, payload);
 
   try {
     await setDoc(doc(db, 'scanResults', id), {
@@ -310,6 +397,49 @@ export async function createScanResult(
   }
 }
 
+export async function upsertScanResultInCloud(
+  uid: string,
+  scan: ScanResult
+): Promise<void> {
+  const id = String(scan.id).slice(0, 128);
+  const docPath = `scanResults/${id}`;
+  const ref = doc(db, 'scanResults', id);
+  const sanitized = sanitizeScanPayload(uid, scan);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ...sanitized,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        studentName: sanitized.studentName,
+        studentNumber: sanitized.studentNumber,
+        className: sanitized.className,
+        subject: sanitized.subject,
+        examDate: sanitized.examDate,
+        birthDate: sanitized.birthDate,
+        ...(sanitized.customFields ? { customFields: sanitized.customFields } : {}),
+        answers: sanitized.answers,
+        correctCount: sanitized.correctCount,
+        wrongCount: sanitized.wrongCount,
+        blankCount: sanitized.blankCount,
+        ...(sanitized.earnedPoints !== undefined ? { earnedPoints: sanitized.earnedPoints } : {}),
+        ...(sanitized.maxPoints !== undefined ? { maxPoints: sanitized.maxPoints } : {}),
+        score: sanitized.score,
+        passed: sanitized.passed,
+        performanceSummary: sanitized.performanceSummary,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
 export async function updateScanResult(
   scanId: string,
   updates: Pick<
@@ -324,6 +454,8 @@ export async function updateScanResult(
     | 'correctCount'
     | 'wrongCount'
     | 'blankCount'
+    | 'earnedPoints'
+    | 'maxPoints'
     | 'score'
     | 'passed'
     | 'performanceSummary'
@@ -338,10 +470,16 @@ export async function updateScanResult(
       subject: updates.subject.trim().slice(0, 100),
       examDate: updates.examDate.trim().slice(0, 40),
       birthDate: updates.birthDate.trim().slice(0, 40),
-      answers: updates.answers.slice(0, 200),
+      answers: stripUndefinedDeep(updates.answers.slice(0, 200)),
       correctCount: Math.round(updates.correctCount),
       wrongCount: Math.round(updates.wrongCount),
       blankCount: Math.round(updates.blankCount),
+      ...(updates.earnedPoints !== undefined
+        ? { earnedPoints: Math.max(0, Math.min(100000, Number(updates.earnedPoints) || 0)) }
+        : {}),
+      ...(updates.maxPoints !== undefined
+        ? { maxPoints: Math.max(0, Math.min(100000, Number(updates.maxPoints) || 0)) }
+        : {}),
       score: Math.max(0, Math.min(10000, Number(updates.score))),
       passed: Boolean(updates.passed),
       performanceSummary: updates.performanceSummary.slice(0, 500),
@@ -356,6 +494,7 @@ export async function deleteDataPermanently(
   scanIds: string[],
   templateIds: string[]
 ): Promise<void> {
+  if (scanIds.length === 0 && templateIds.length === 0) return;
   try {
     const allRefs: Array<{ col: 'scanResults' | 'ljkTemplates'; id: string }> = [
       ...scanIds.map((id) => ({ col: 'scanResults' as const, id })),

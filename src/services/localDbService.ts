@@ -73,6 +73,16 @@ function hydrateScan(raw: Record<string, unknown>): ScanResult {
     subject: String(raw.subject || ''),
     examDate: String(raw.examDate || ''),
     birthDate: String(raw.birthDate || ''),
+    ...(Array.isArray(raw.customFields)
+      ? {
+          customFields: raw.customFields
+            .filter(
+              (f): f is { label: string; value: string } =>
+                Boolean(f && typeof f === 'object' && 'label' in f && 'value' in f)
+            )
+            .map((f) => ({ label: String(f.label), value: String(f.value) })),
+        }
+      : {}),
     scanSource: (raw.scanSource as ScanResult['scanSource']) || 'camera_manual',
     answers: Array.isArray(raw.answers) ? (raw.answers as ScanResult['answers']) : [],
     correctCount: Number(raw.correctCount || 0),
@@ -265,6 +275,11 @@ export async function listTemplates(): Promise<LjkTemplate[]> {
   return items.sort((a, b) => (b.updatedAt?.getTime() || 0) - (a.updatedAt?.getTime() || 0));
 }
 
+export async function getTemplateById(id: string): Promise<LjkTemplate | null> {
+  const row = await idbGetById(STORE_TEMPLATES, id);
+  return row ? hydrateTemplate(row) : null;
+}
+
 export async function saveFullTemplate(tpl: LjkTemplate): Promise<void> {
   await idbPut(STORE_TEMPLATES, serializeTemplate(tpl));
 }
@@ -385,6 +400,11 @@ export async function listScanResults(): Promise<ScanResult[]> {
   return items.sort((a, b) => (b.createdAt?.getTime() || 0) - (a.createdAt?.getTime() || 0));
 }
 
+export async function getScanById(id: string): Promise<ScanResult | null> {
+  const row = await idbGetById(STORE_SCANS, id);
+  return row ? hydrateScan(row) : null;
+}
+
 export async function saveFullScanResult(scan: ScanResult): Promise<void> {
   await idbPut(STORE_SCANS, serializeScan(scan));
 }
@@ -406,6 +426,16 @@ export async function createScanResult(
     ...(a.keyCount !== undefined ? { keyCount: Number(a.keyCount) } : {}),
   }));
 
+  const safeCustomFields = Array.isArray(payload.customFields)
+    ? payload.customFields
+        .filter((f) => f && f.label?.trim() && f.value?.trim())
+        .slice(0, 25)
+        .map((f) => ({
+          label: String(f.label).trim().slice(0, 60),
+          value: String(f.value).trim().slice(0, 120),
+        }))
+    : [];
+
   const now = new Date();
   const record: ScanResult = {
     id,
@@ -418,6 +448,7 @@ export async function createScanResult(
     subject: String(payload.subject || '').trim().slice(0, 100),
     examDate: String(payload.examDate || '').trim().slice(0, 40),
     birthDate: String(payload.birthDate || '').trim().slice(0, 40),
+    ...(safeCustomFields.length > 0 ? { customFields: safeCustomFields } : {}),
     scanSource: payload.scanSource,
     answers: safeAnswers,
     correctCount: Math.max(0, Math.min(200, Math.round(payload.correctCount || 0))),

@@ -541,31 +541,75 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
     const maxGrade =
       Number.isFinite(rawMaxGrade) && rawMaxGrade > 0 ? Math.min(10000, rawMaxGrade) : 100;
 
-    const validElements = new Set([
+    const legacyMap: Record<string, string> = {
+      nama: 'Nama Lengkap',
+      kelas: 'Kelas',
+      nomor_peserta: 'Nomor Peserta Ujian',
+      mata_pelajaran: 'Mata Pelajaran',
+      tanggal_ujian: 'Tanggal Ujian',
+      tanggal_lahir: 'Tanggal Lahir',
+      kode_paket: 'Kode Paket Soal',
+      tanda_tangan: 'Tanda Tangan Peserta',
+      jawaban_peserta: 'Jawaban Peserta',
+    };
+
+    const rawScanElements =
+      Array.isArray(body.scanElements) && body.scanElements.length > 0
+        ? body.scanElements
+            .map((e) => {
+              const t = String(e || '').trim().slice(0, 60);
+              return legacyMap[t] || t;
+            })
+            .filter(Boolean)
+            .slice(0, 25)
+        : ['Nama Lengkap', 'Kelas', 'Nomor Peserta Ujian', 'Mata Pelajaran', 'Jawaban Peserta'];
+
+    const scanElements = rawScanElements.length > 0
+      ? rawScanElements
+      : ['Nama Lengkap', 'Kelas', 'Nomor Peserta Ujian', 'Mata Pelajaran', 'Jawaban Peserta'];
+
+    const lowerEls = scanElements.map((e) => e.toLowerCase());
+    const hasMatch = (keywords: string[]) =>
+      lowerEls.some((el) => keywords.some((kw) => el.includes(kw)));
+
+    const scanName = hasMatch(['nama']);
+    const scanClass = hasMatch(['kelas', 'rombel']);
+    const scanNumber = hasMatch(['nomor', 'no.', 'peserta', 'nis', 'nisn', 'absen']);
+    const scanSubject = hasMatch(['mata pelajaran', 'mapel', 'pelajaran']);
+    const scanExamDate = hasMatch(['tanggal ujian', 'tgl ujian']);
+    const scanBirthDate = hasMatch(['tanggal lahir', 'tgl lahir']);
+    const scanPackage = hasMatch(['kode paket', 'paket']);
+    const scanSignature = hasMatch(['tanda tangan', 'ttd', 'paraf']);
+    const scanAnswers = hasMatch(['jawaban', 'soal', 'pg', 'isian']) || scanElements.length === 0;
+
+    const standardKeywords = [
       'nama',
       'kelas',
-      'nomor_peserta',
-      'mata_pelajaran',
-      'tanggal_ujian',
-      'tanggal_lahir',
-      'kode_paket',
-      'tanda_tangan',
-      'jawaban_peserta',
-    ]);
-    const scanElements =
-      Array.isArray(body.scanElements) && body.scanElements.length > 0
-        ? body.scanElements.filter((e) => validElements.has(e))
-        : ['nama', 'kelas', 'nomor_peserta', 'mata_pelajaran', 'jawaban_peserta'];
-
-    const scanName = scanElements.includes('nama');
-    const scanClass = scanElements.includes('kelas');
-    const scanNumber = scanElements.includes('nomor_peserta');
-    const scanSubject = scanElements.includes('mata_pelajaran');
-    const scanExamDate = scanElements.includes('tanggal_ujian');
-    const scanBirthDate = scanElements.includes('tanggal_lahir');
-    const scanPackage = scanElements.includes('kode_paket');
-    const scanSignature = scanElements.includes('tanda_tangan');
-    const scanAnswers = scanElements.includes('jawaban_peserta') || scanElements.length === 0;
+      'rombel',
+      'nomor',
+      'no.',
+      'peserta',
+      'nis',
+      'nisn',
+      'absen',
+      'mata pelajaran',
+      'mapel',
+      'pelajaran',
+      'tanggal ujian',
+      'tgl ujian',
+      'tanggal lahir',
+      'tgl lahir',
+      'kode paket',
+      'paket',
+      'tanda tangan',
+      'ttd',
+      'paraf',
+      'jawaban',
+    ];
+    const customElementLabels = scanElements.filter((el) => {
+      const low = el.toLowerCase();
+      return !standardKeywords.some((kw) => low.includes(kw));
+    });
 
     const requestedFieldsLabel = [
       scanName ? 'Nama Lengkap' : null,
@@ -576,6 +620,7 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       scanBirthDate ? 'Tanggal Lahir' : null,
       scanPackage ? 'Kode Paket Soal' : null,
       scanSignature ? 'Status Tanda Tangan Peserta' : null,
+      ...customElementLabels,
     ]
       .filter(Boolean)
       .join(', ');
@@ -621,6 +666,18 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
         birthDate: { type: Type.STRING, description: 'Tanggal lahir jika tertera' },
         packageCode: { type: Type.STRING, description: 'Kode paket soal jika tertera (misal A, B, C, D)' },
         hasSignature: { type: Type.BOOLEAN, description: 'True jika tanda tangan peserta terlihat pada lembar LJK' },
+        customElements: {
+          type: Type.ARRAY,
+          description: 'Nilai elemen tambahan yang diminta user jika tertera pada lembar LJK.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              label: { type: Type.STRING },
+              value: { type: Type.STRING },
+            },
+            required: ['label', 'value'],
+          },
+        },
         detectedAnswers: {
           type: Type.ARRAY,
           items: {
@@ -711,6 +768,7 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       birthDate?: string;
       packageCode?: string;
       hasSignature?: boolean;
+      customElements?: Array<{ label?: string; value?: string }>;
       detectedAnswers?: Array<{
         slotIndex?: number;
         number?: number;
@@ -948,6 +1006,15 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       (scanName ? parsed.studentName : '')?.trim() ||
       (resolvedStudentNum ? `Peserta ${resolvedStudentNum}` : 'Siswa Tanpa Nama');
 
+    const customFields = Array.isArray(parsed.customElements)
+      ? parsed.customElements
+          .filter((item) => item?.label?.trim() && item?.value?.trim())
+          .map((item) => ({
+            label: String(item.label).trim().slice(0, 60),
+            value: String(item.value).trim().slice(0, 120),
+          }))
+      : [];
+
     const extraBadges = [
       scanPackage && parsed.packageCode?.trim() ? `Paket ${parsed.packageCode.trim()}` : null,
       scanSignature
@@ -955,6 +1022,7 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
           ? 'Tanda tangan terverifikasi'
           : 'Tanpa tanda tangan'
         : null,
+      ...customFields.map((f) => `${f.label}: ${f.value}`),
     ].filter(Boolean);
     const extraPrefix = extraBadges.length > 0 ? `[${extraBadges.join(' · ')}] ` : '';
 
@@ -972,6 +1040,7 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
         ? (parsed.examDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 40)
         : new Date().toISOString().slice(0, 10),
       birthDate: scanBirthDate ? (parsed.birthDate || '').trim().slice(0, 40) : '',
+      customFields,
       answers: gradedAnswers,
       correctCount,
       wrongCount,
@@ -1056,9 +1125,15 @@ self.addEventListener('activate', (event) => {
           short_name: 'KAI LJK',
           description:
             'Alat pindai Lembar Jawaban Komputer yang lengkap dengan penyimpanan perangkat dan mode offline.',
+          lang: 'id',
+          dir: 'ltr',
           theme_color: '#0284C7',
           background_color: '#F4F6F9',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          orientation: 'any',
+          prefer_related_applications: false,
+          categories: ['education', 'productivity', 'utilities'],
           start_url: '/',
           scope: '/',
           icons: [

@@ -115,9 +115,9 @@ export function DeleteDataView({
           <div className="text-xs text-red-800 space-y-1">
             <div className="font-semibold text-sm">Peringatan Keamanan Penghapusan Permanen</div>
             <p className="leading-relaxed">
-              Tindakan ini menghapus data yang tersimpan pada database lokal perangkat secara
-              permanen dan tidak dapat dikembalikan. Pastikan Anda telah mengekspor laporan Excel
-              jika masih membutuhkan arsip nilai siswa.
+              Tindakan ini menghapus data secara permanen dari penyimpanan perangkat dan akun cloud
+              yang tersinkronisasi, dan tidak dapat dikembalikan. Pastikan Anda telah mengekspor
+              laporan Excel jika masih membutuhkan arsip nilai siswa.
             </p>
           </div>
         </div>

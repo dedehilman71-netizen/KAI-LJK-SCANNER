@@ -150,6 +150,10 @@
           "description": "Tanggal lahir siswa.",
           "maxLength": 40
         },
+        "customFields": {
+          "type": "array",
+          "description": "Elemen scan tambahan milik pengguna (maksimal 25 item)."
+        },
         "scanSource": {
           "type": "string",
           "description": "Sumber pemindaian.",
@@ -175,6 +179,14 @@
         "totalQuestions": {
           "type": "integer",
           "description": "Jumlah total soal."
+        },
+        "earnedPoints": {
+          "type": "number",
+          "description": "Total skor mentah yang diperoleh siswa."
+        },
+        "maxPoints": {
+          "type": "number",
+          "description": "Total skor mentah maksimal."
         },
         "score": {
           "type": "number",

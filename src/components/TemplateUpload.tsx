@@ -84,7 +84,17 @@ export function TemplateUpload({ onBack, onReturnHome, onSaved }: TemplateUpload
 
       setAnalyzed(data as AnalyzedResult);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memproses berkas.');
+      const isNetworkErr =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        err instanceof TypeError ||
+        (err instanceof Error && /failed to fetch|network/i.test(err.message));
+      setErrorMsg(
+        isNetworkErr
+          ? 'Koneksi internet terputus. Analisis berkas template membutuhkan internet; Anda tetap dapat membuat kunci jawaban langsung secara offline.'
+          : err instanceof Error
+            ? err.message
+            : 'Gagal memproses berkas.'
+      );
       setAnalyzed(null);
     } finally {
       setIsAnalyzing(false);

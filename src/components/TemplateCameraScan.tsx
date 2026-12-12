@@ -49,7 +49,11 @@ export function TemplateCameraScan({ onBack, onReturnHome, onSaved }: TemplateCa
     setCameraError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 960 } },
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1440 },
+        },
         audio: false,
       });
       streamRef.current = stream;
@@ -61,7 +65,7 @@ export function TemplateCameraScan({ onBack, onReturnHome, onSaved }: TemplateCa
     } catch (err) {
       setCameraError(
         err instanceof Error
-          ? 'Kamera tidak dapat diakses pada perangkat ini. Anda dapat mengunggah foto lembar LJK acuan secara langsung.'
+          ? 'Kamera tidak dapat diakses pada perangkat ini. Gunakan tombol Kamera HP atau Unggah Foto Acuan.'
           : 'Kamera tidak tersedia.'
       );
       setCameraReady(false);
@@ -104,7 +108,17 @@ export function TemplateCameraScan({ onBack, onReturnHome, onSaved }: TemplateCa
       }
       setScanned(data as ScannedTemplateState);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Pemindaian template gagal.');
+      const isNetworkErr =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        err instanceof TypeError ||
+        (err instanceof Error && /failed to fetch|network/i.test(err.message));
+      setErrorMsg(
+        isNetworkErr
+          ? 'Koneksi internet terputus. Pemindaian template membutuhkan internet; Anda tetap dapat menyusun template atau kunci jawaban secara offline.'
+          : err instanceof Error
+            ? err.message
+            : 'Pemindaian template gagal.'
+      );
     } finally {
       setIsScanning(false);
     }
@@ -174,20 +188,38 @@ export function TemplateCameraScan({ onBack, onReturnHome, onSaved }: TemplateCa
           </div>
         </div>
 
-        <label className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
-          <Upload className="w-4 h-4" />
-          Unggah Foto Acuan
-          <input
-            type="file"
-            accept="image/*"
-            onChange={(e) => {
-              const picked = e.target.files?.[0];
-              e.target.value = '';
-              handleFallbackUpload(picked);
-            }}
-            className="hidden"
-          />
-        </label>
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-emerald-200 bg-emerald-50/70 text-xs font-semibold text-[#059669] hover:bg-emerald-100/70 cursor-pointer">
+            <Camera className="w-4 h-4" />
+            Kamera HP
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                e.target.value = '';
+                handleFallbackUpload(picked);
+              }}
+              className="hidden"
+            />
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+            <Upload className="w-4 h-4" />
+            Unggah Foto Acuan
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                e.target.value = '';
+                handleFallbackUpload(picked);
+              }}
+              className="hidden"
+            />
+          </label>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

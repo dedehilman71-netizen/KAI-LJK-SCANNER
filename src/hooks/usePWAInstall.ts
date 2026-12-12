@@ -23,19 +23,26 @@ export function usePWAInstall() {
     if (typeof window === 'undefined') return false;
     return (
       window.matchMedia('(display-mode: standalone)').matches ||
-      window.navigator.standalone === true
+      window.navigator.standalone === true ||
+      document.referrer.startsWith('android-app://')
     );
   });
 
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isIOS =
-    typeof navigator !== 'undefined' &&
-    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    /iPad|iPhone|iPod/.test(ua) &&
+    typeof window !== 'undefined' &&
     !(window as unknown as { MSStream?: unknown }).MSStream;
+  const isAndroid = /Android/i.test(ua);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia('(display-mode: standalone)');
     const checkInstalled = () => {
-      setIsInstalled(mediaQuery.matches || window.navigator.standalone === true);
+      setIsInstalled(
+        mediaQuery.matches ||
+          window.navigator.standalone === true ||
+          document.referrer.startsWith('android-app://')
+      );
     };
 
     const handleBeforeInstallPrompt = (e: Event) => {
@@ -72,9 +79,10 @@ export function usePWAInstall() {
   };
 
   return {
-    canInstall: !isInstalled && (Boolean(deferredPrompt) || isIOS),
+    canInstall: !isInstalled && (Boolean(deferredPrompt) || isAndroid || isIOS),
     hasNativePrompt: Boolean(deferredPrompt),
     isInstalled,
+    isAndroid,
     isIOS,
     promptInstall,
   };

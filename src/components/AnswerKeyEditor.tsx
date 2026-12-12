@@ -623,7 +623,7 @@ export function AnswerKeyEditor({
                   type="button"
                   onClick={() => updateRow(idx, { answer: active ? '' : ltr })}
                   className={`${
-                    compact ? 'w-10 h-10' : 'w-9 h-9'
+                    compact ? 'w-10 h-10' : 'w-10 h-10 sm:w-9 sm:h-9'
                   } rounded-full text-xs font-mono font-bold border transition-colors cursor-pointer shrink-0 ${
                     active
                       ? 'bg-[#0284C7] border-[#0284C7] text-white'
@@ -666,7 +666,7 @@ export function AnswerKeyEditor({
                   type="button"
                   onClick={() => toggleMultiOption(idx, ltr)}
                   className={`${
-                    compact ? 'w-10 h-10' : 'w-9 h-9'
+                    compact ? 'w-10 h-10' : 'w-10 h-10 sm:w-9 sm:h-9'
                   } rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer shrink-0 ${
                     active
                       ? 'bg-indigo-600 border-indigo-600 text-white'
@@ -716,7 +716,7 @@ export function AnswerKeyEditor({
                 type="button"
                 aria-label={opt.aria}
                 onClick={() => updateRow(idx, { answer: active ? '' : opt.code })}
-                className={`w-10 h-9 rounded-xl text-sm font-mono font-bold border inline-flex items-center justify-center shrink-0 transition-all active:scale-[0.92] cursor-pointer whitespace-nowrap ${
+                className={`w-10 h-10 sm:h-9 rounded-xl text-sm font-mono font-bold border inline-flex items-center justify-center shrink-0 transition-all active:scale-[0.92] cursor-pointer whitespace-nowrap ${
                   active
                     ? opt.activeClass
                     : 'bg-white border-slate-300 text-slate-700 hover:border-slate-400 hover:bg-slate-50'
@@ -880,13 +880,14 @@ export function AnswerKeyEditor({
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={100}
                 value={passingGrade}
                 onChange={(e) =>
                   setPassingGrade(Math.max(0, Math.min(100, Number(e.target.value) || 0)))
                 }
-                className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 text-xs sm:text-sm font-mono tabular-nums font-semibold text-slate-900 focus:outline-none focus:border-[#0284C7]"
+                className="w-full px-3 min-h-[44px] rounded-xl border border-slate-200 text-xs sm:text-sm font-mono tabular-nums font-semibold text-slate-900 focus:outline-none focus:border-[#0284C7]"
               />
             </div>
           </div>
@@ -1060,6 +1061,7 @@ export function AnswerKeyEditor({
                         </label>
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           max={rowMax}
                           value={alloc.count === 0 ? '' : alloc.count}
@@ -1076,6 +1078,7 @@ export function AnswerKeyEditor({
                         {hasMultipleChoices ? (
                           <input
                             type="number"
+                            inputMode="numeric"
                             min={2}
                             max={26}
                             value={alloc.optionsCount === 0 ? '' : alloc.optionsCount}
@@ -1100,6 +1103,7 @@ export function AnswerKeyEditor({
                         </label>
                         <input
                           type="number"
+                          inputMode="decimal"
                           min={0.5}
                           max={100}
                           step={0.5}
@@ -1329,6 +1333,7 @@ export function AnswerKeyEditor({
               <input
                 id="nilai-maksimal-input"
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={10000}
                 step={1}
@@ -1416,6 +1421,7 @@ export function AnswerKeyEditor({
                   <td className="py-2.5 px-4 whitespace-nowrap">
                     <input
                       type="number"
+                      inputMode="decimal"
                       min={0.5}
                       max={100}
                       step={0.5}
@@ -1508,7 +1514,7 @@ export function AnswerKeyEditor({
               type="button"
               onClick={() => setShowSavedToast(false)}
               aria-label="Tutup notifikasi tersimpan"
-              className="w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-xl hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

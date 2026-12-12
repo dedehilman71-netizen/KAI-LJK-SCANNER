@@ -9,19 +9,22 @@ import {
   listScanResults,
   listTemplates,
   LOCAL_DEVICE_OWNER_ID,
-  saveFullScanResult,
-  saveFullTemplate,
   updateTemplateAnswerKey,
   updateTemplateLayoutBlocks,
 } from './services/localDbService';
 import {
-  listScanResults as listCloudScanResults,
-  listTemplates as listCloudTemplates,
-} from './services/firestoreService';
+  getPendingSyncCount,
+  pushDeleteIfOnline,
+  pushScanIfOnline,
+  pushTemplateIfOnline,
+  subscribeSyncQueue,
+  syncAllWithCloud,
+} from './services/syncService';
 import {
   applyTemplateConfigMeta,
   DEFAULT_SCAN_ELEMENTS,
   getTemplateConfigMeta,
+  normalizeScanElementList,
   type AnswerKeyItem,
   type AppView,
   type LjkTemplate,
@@ -35,6 +38,7 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { MainMenu } from './components/MainMenu';
 import { TemplateMenu } from './components/TemplateMenu';
+import { ScanElementsEditor } from './components/ScanElementsEditor';
 import { TemplateBuilder } from './components/TemplateBuilder';
 import { TemplateUpload } from './components/TemplateUpload';
 import { TemplateCameraScan } from './components/TemplateCameraScan';
@@ -43,6 +47,8 @@ import { LjkScannerView } from './components/LjkScannerView';
 import { AnalyticsExportView } from './components/AnalyticsExportView';
 import { DeleteDataView } from './components/DeleteDataView';
 
+const LS_SCAN_ELEMENTS_KEY = 'kai_ljk_default_scan_elements_v1';
+
 function LjkStudioApp() {
   const [user, setUser] = useState<User | null>(null);
   const [currentView, setCurrentView] = useState<AppView>('home');
@@ -50,13 +56,27 @@ function LjkStudioApp() {
   const [templates, setTemplates] = useState<LjkTemplate[]>([]);
   const [scans, setScans] = useState<ScanResult[]>([]);
   const [loadingData, setLoadingData] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(() => getPendingSyncCount());
 
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [editingKeyTemplate, setEditingKeyTemplate] = useState<LjkTemplate | null>(null);
   const [editorSessionKey, setEditorSessionKey] = useState(0);
-  const [scanElements, setScanElements] = useState<ScanElementKey[]>(DEFAULT_SCAN_ELEMENTS);
+  const [scanElements, setScanElements] = useState<ScanElementKey[]>(() => {
+    try {
+      const raw = localStorage.getItem(LS_SCAN_ELEMENTS_KEY);
+      if (raw) {
+        const parsed = normalizeScanElementList(JSON.parse(raw));
+        if (parsed.length > 0) return parsed;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return DEFAULT_SCAN_ELEMENTS;
+  });
   const [autoExportOnOpen, setAutoExportOnOpen] = useState(false);
   const [globalSaveToast, setGlobalSaveToast] = useState<string | null>(null);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
   const ownerId = user?.uid || LOCAL_DEVICE_OWNER_ID;
 
@@ -66,66 +86,90 @@ function LjkStudioApp() {
     return () => window.clearTimeout(timer);
   }, [globalSaveToast]);
 
+  useEffect(() => {
+    return subscribeSyncQueue((state) => {
+      setPendingSyncCount(getPendingSyncCount(state));
+    });
+  }, []);
+
+  const refreshLocalDataSilently = useCallback(async () => {
+    const [tplList, scanList] = await Promise.all([
+      listTemplates(),
+      listScanResults(),
+    ]);
+    setTemplates(tplList);
+    setScans(scanList);
+    setActiveTemplateId((prev) => {
+      if (prev && tplList.some((t) => t.id === prev)) return prev;
+      return tplList[0]?.id || null;
+    });
+  }, []);
+
   const loadLocalDeviceData = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [tplList, scanList] = await Promise.all([
-        listTemplates(),
-        listScanResults(),
-      ]);
-      setTemplates(tplList);
-      setScans(scanList);
-      setActiveTemplateId((prev) => {
-        if (prev && tplList.some((t) => t.id === prev)) return prev;
-        return tplList[0]?.id || null;
-      });
+      await refreshLocalDataSilently();
     } finally {
       setLoadingData(false);
     }
-  }, []);
+  }, [refreshLocalDataSilently]);
 
   useEffect(() => {
     loadLocalDeviceData();
   }, [loadLocalDeviceData]);
 
+  const runCloudSync = useCallback(
+    async (targetUser: User | null, notifyUser = false) => {
+      if (!targetUser || !targetUser.emailVerified) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (notifyUser) {
+          setGlobalSaveToast('Perangkat sedang offline. Perubahan akan tersinkron otomatis saat online.');
+        }
+        return;
+      }
+      setIsSyncing(true);
+      try {
+        const result = await syncAllWithCloud(targetUser);
+        if (result.changedLocal) {
+          await refreshLocalDataSilently();
+        }
+        if (notifyUser) {
+          if (result.error) {
+            setGlobalSaveToast(result.error);
+          } else if (result.pushed > 0 || result.pulled > 0) {
+            setGlobalSaveToast(
+              `Sinkronisasi selesai (${result.pushed} dikirim, ${result.pulled} diterima).`
+            );
+          } else {
+            setGlobalSaveToast('Semua data perangkat & cloud sudah sinkron.');
+          }
+        }
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [refreshLocalDataSilently]
+  );
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
-      if (firebaseUser && typeof navigator !== 'undefined' && navigator.onLine) {
-        // Optional one-way migration of existing cloud items into the device database if not yet present locally
-        Promise.all([
-          listTemplates(),
-          listScanResults(),
-          listCloudTemplates(firebaseUser.uid).catch(() => []),
-          listCloudScanResults(firebaseUser.uid).catch(() => []),
-        ])
-          .then(async ([localTpls, localScans, cloudTpls, cloudScans]) => {
-            const localTplIds = new Set(localTpls.map((t) => t.id));
-            const localScanIds = new Set(localScans.map((s) => s.id));
-            let imported = false;
-            for (const ct of cloudTpls) {
-              if (!localTplIds.has(ct.id)) {
-                await saveFullTemplate(ct);
-                imported = true;
-              }
-            }
-            for (const cs of cloudScans) {
-              if (!localScanIds.has(cs.id)) {
-                await saveFullScanResult(cs);
-                imported = true;
-              }
-            }
-            if (imported) {
-              await loadLocalDeviceData();
-            }
-          })
-          .catch(() => {
-            // Offline or unavailable cloud access does not block local device usage
-          });
+      if (firebaseUser) {
+        void runCloudSync(firebaseUser, false);
       }
     });
     return unsubscribe;
-  }, [loadLocalDeviceData]);
+  }, [runCloudSync]);
+
+  // Automatically flush pending offline writes & pull cloud updates whenever connection returns
+  useEffect(() => {
+    if (!user) return;
+    const handleOnline = () => {
+      void runCloudSync(user, false);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [user, runCloudSync]);
 
   const handleSignIn = async () => {
     try {
@@ -152,40 +196,146 @@ function LjkStudioApp() {
   }, [activeTemplate]);
 
   const handleSaveScanElements = async (nextElements: ScanElementKey[]) => {
-    setScanElements(nextElements);
-    if (!activeTemplate) return;
-    const nextBlocks = applyTemplateConfigMeta(activeTemplate.layoutBlocks, {
-      scanElements: nextElements,
-    });
-    await updateTemplateLayoutBlocks(activeTemplate.id, nextBlocks);
-    setTemplates((prev) =>
-      prev.map((t) =>
-        t.id === activeTemplate.id
-          ? { ...t, layoutBlocks: nextBlocks, updatedAt: new Date() }
-          : t
-      )
-    );
-    setGlobalSaveToast('Elemen scan berhasil diperbarui!');
-  };
-
-  const navigateTo = useCallback((nextView: AppView) => {
-    if (nextView !== 'analytics_export') {
-      setAutoExportOnOpen(false);
+    const normalized = normalizeScanElementList(nextElements);
+    const finalElements = normalized.length > 0 ? normalized : [...DEFAULT_SCAN_ELEMENTS];
+    setScanElements(finalElements);
+    try {
+      localStorage.setItem(LS_SCAN_ELEMENTS_KEY, JSON.stringify(finalElements));
+    } catch {
+      // Ignore storage write errors
     }
-    if (nextView === 'home') {
-      setViewHistory([]);
-      setCurrentView('home');
+    if (!activeTemplate) {
+      setGlobalSaveToast('Elemen scan berhasil disimpan di perangkat!');
       return;
     }
-    setCurrentView((prev) => {
-      if (prev !== nextView) {
-        setViewHistory((hist) => [...hist.slice(-15), prev]);
-      }
-      return nextView;
+    const nextBlocks = applyTemplateConfigMeta(activeTemplate.layoutBlocks, {
+      scanElements: finalElements,
     });
+    await updateTemplateLayoutBlocks(activeTemplate.id, nextBlocks);
+    const updatedTpl: LjkTemplate = {
+      ...activeTemplate,
+      layoutBlocks: nextBlocks,
+      updatedAt: new Date(),
+    };
+    setTemplates((prev) =>
+      prev.map((t) => (t.id === activeTemplate.id ? updatedTpl : t))
+    );
+    void pushTemplateIfOnline(user, updatedTpl);
+    setGlobalSaveToast(
+      user && navigator.onLine
+        ? 'Elemen scan diperbarui & disinkronkan!'
+        : 'Elemen scan berhasil diperbarui!'
+    );
+  };
+
+  // Android virtual keyboard detection so fixed bottom nav does not cover active form inputs
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    let baseHeight = window.innerHeight;
+
+    const checkKeyboard = () => {
+      const currentHeight = vv ? vv.height : window.innerHeight;
+      if (currentHeight > baseHeight) {
+        baseHeight = currentHeight;
+      }
+      const heightRatio = currentHeight / Math.max(1, baseHeight);
+      const activeEl = document.activeElement;
+      const isTextField =
+        activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement ||
+        activeEl instanceof HTMLSelectElement;
+      const isInputFocused =
+        isTextField &&
+        !(
+          activeEl instanceof HTMLInputElement &&
+          (activeEl.type === 'checkbox' || activeEl.type === 'radio' || activeEl.type === 'file')
+        );
+      setIsKeyboardOpen(window.innerWidth < 768 && (heightRatio < 0.78 || isInputFocused));
+    };
+
+    const handleFocusChange = () => {
+      window.setTimeout(checkKeyboard, 80);
+    };
+
+    vv?.addEventListener('resize', checkKeyboard);
+    window.addEventListener('resize', checkKeyboard);
+    document.addEventListener('focusin', handleFocusChange);
+    document.addEventListener('focusout', handleFocusChange);
+
+    return () => {
+      vv?.removeEventListener('resize', checkKeyboard);
+      window.removeEventListener('resize', checkKeyboard);
+      document.removeEventListener('focusin', handleFocusChange);
+      document.removeEventListener('focusout', handleFocusChange);
+    };
   }, []);
 
+  // Android hardware / gesture Back button synchronization via History API
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.history.state || typeof window.history.state.ljkView !== 'string') {
+      window.history.replaceState({ ljkView: 'home', ljkHistory: [] }, '');
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as { ljkView?: AppView; ljkHistory?: AppView[] } | null;
+      if (state && typeof state.ljkView === 'string') {
+        if (state.ljkView !== 'analytics_export') {
+          setAutoExportOnOpen(false);
+        }
+        setCurrentView(state.ljkView);
+        setViewHistory(Array.isArray(state.ljkHistory) ? state.ljkHistory : []);
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } else {
+        setAutoExportOnOpen(false);
+        setCurrentView('home');
+        setViewHistory([]);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateTo = useCallback(
+    (nextView: AppView) => {
+      if (nextView !== 'analytics_export') {
+        setAutoExportOnOpen(false);
+      }
+      if (nextView === 'home') {
+        if (currentView !== 'home') {
+          setViewHistory([]);
+          setCurrentView('home');
+          if (typeof window !== 'undefined') {
+            window.history.pushState({ ljkView: 'home', ljkHistory: [] }, '');
+          }
+        }
+        window.scrollTo({ top: 0, behavior: 'auto' });
+        return;
+      }
+      if (currentView !== nextView) {
+        const nextHist = [...viewHistory.slice(-15), currentView];
+        setViewHistory(nextHist);
+        setCurrentView(nextView);
+        if (typeof window !== 'undefined') {
+          window.history.pushState({ ljkView: nextView, ljkHistory: nextHist }, '');
+        }
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    [currentView, viewHistory]
+  );
+
   const handleGoBackPrevious = useCallback(() => {
+    if (
+      typeof window !== 'undefined' &&
+      viewHistory.length > 0 &&
+      (window.history.state as { ljkView?: string } | null)?.ljkView === currentView
+    ) {
+      window.history.back();
+      return;
+    }
     setViewHistory((hist) => {
       if (hist.length === 0) {
         setCurrentView('home');
@@ -195,13 +345,20 @@ function LjkStudioApp() {
       setCurrentView(prev);
       return hist.slice(0, -1);
     });
-  }, []);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [currentView, viewHistory.length]);
 
   const handleGoHome = useCallback(() => {
     setAutoExportOnOpen(false);
-    setViewHistory([]);
-    setCurrentView('home');
-  }, []);
+    if (currentView !== 'home') {
+      setViewHistory([]);
+      setCurrentView('home');
+      if (typeof window !== 'undefined') {
+        window.history.pushState({ ljkView: 'home', ljkHistory: [] }, '');
+      }
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [currentView]);
 
   const handleOpenDirectAnswerKey = () => {
     const draft: LjkTemplate = {
@@ -247,7 +404,12 @@ function LjkStudioApp() {
     setActiveTemplateId(saved.id);
     setEditingKeyTemplate(saved);
     setEditorSessionKey((k) => k + 1);
-    setGlobalSaveToast(`Konfigurasi "${saved.name}" tersimpan di perangkat!`);
+    void pushTemplateIfOnline(user, saved);
+    setGlobalSaveToast(
+      user && navigator.onLine
+        ? `Konfigurasi "${saved.name}" tersimpan & disinkronkan!`
+        : `Konfigurasi "${saved.name}" tersimpan di perangkat!`
+    );
     navigateTo('answer_key');
   };
 
@@ -295,7 +457,12 @@ function LjkStudioApp() {
       setTemplates((prev) => [saved, ...prev]);
       setActiveTemplateId(saved.id);
       setEditingKeyTemplate(saved);
-      setGlobalSaveToast(`Kunci jawaban "${saved.name}" tersimpan di perangkat!`);
+      void pushTemplateIfOnline(user, saved);
+      setGlobalSaveToast(
+        user && navigator.onLine
+          ? `Kunci jawaban "${saved.name}" tersimpan & disinkronkan!`
+          : `Kunci jawaban "${saved.name}" tersimpan di perangkat!`
+      );
       return;
     }
 
@@ -315,41 +482,59 @@ function LjkStudioApp() {
       ...(meta?.className !== undefined ? { className: meta.className } : {}),
       ...(meta?.passingGrade !== undefined ? { passingGrade: meta.passingGrade } : {}),
     });
+    const updatedTpl: LjkTemplate | null = targetTpl
+      ? {
+          ...targetTpl,
+          ...(meta?.name ? { name: meta.name } : {}),
+          ...(meta?.subject !== undefined ? { subject: meta.subject } : {}),
+          ...(meta?.className !== undefined ? { className: meta.className } : {}),
+          ...(meta?.passingGrade !== undefined ? { passingGrade: meta.passingGrade } : {}),
+          layoutBlocks: nextBlocks,
+          answerKey,
+          totalQuestions: answerKey.length,
+          optionsCount: maxRowOptions >= 2 ? Math.min(26, maxRowOptions) : targetTpl.optionsCount,
+          status: 'active',
+          updatedAt: new Date(),
+        }
+      : null;
+
     setTemplates((prev) =>
-      prev.map((t) =>
-        t.id === templateId
-          ? {
-              ...t,
-              ...(meta?.name ? { name: meta.name } : {}),
-              ...(meta?.subject !== undefined ? { subject: meta.subject } : {}),
-              ...(meta?.className !== undefined ? { className: meta.className } : {}),
-              ...(meta?.passingGrade !== undefined ? { passingGrade: meta.passingGrade } : {}),
-              layoutBlocks: nextBlocks,
-              answerKey,
-              totalQuestions: answerKey.length,
-              optionsCount: maxRowOptions >= 2 ? Math.min(26, maxRowOptions) : t.optionsCount,
-              status: 'active',
-              updatedAt: new Date(),
-            }
-          : t
-      )
+      prev.map((t) => (t.id === templateId && updatedTpl ? updatedTpl : t))
     );
-    setGlobalSaveToast('Kunci jawaban berhasil disimpan di perangkat!');
+    if (updatedTpl) {
+      void pushTemplateIfOnline(user, updatedTpl);
+    }
+    setGlobalSaveToast(
+      user && navigator.onLine
+        ? 'Kunci jawaban disimpan & disinkronkan ke cloud!'
+        : 'Kunci jawaban berhasil disimpan di perangkat!'
+    );
   };
 
-  const handleScanSaved = useCallback((scan: ScanResult) => {
-    setScans((prev) => [scan, ...prev]);
-  }, []);
+  const handleScanSaved = useCallback(
+    (scan: ScanResult) => {
+      setScans((prev) => [scan, ...prev]);
+      const parentTpl = templates.find((t) => t.id === scan.templateId) || null;
+      void pushScanIfOnline(user, scan, parentTpl);
+    },
+    [templates, user]
+  );
 
-  const handleScanUpdated = useCallback((updated: ScanResult) => {
-    setScans((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-  }, []);
+  const handleScanUpdated = useCallback(
+    (updated: ScanResult) => {
+      setScans((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      const parentTpl = templates.find((t) => t.id === updated.templateId) || null;
+      void pushScanIfOnline(user, updated, parentTpl);
+    },
+    [templates, user]
+  );
 
   const handleDeletePermanent = async (
     scanIds: string[],
     templateIds: string[]
   ) => {
     await deleteDataPermanently(scanIds, templateIds);
+    void pushDeleteIfOnline(user, scanIds, templateIds);
     const scanSet = new Set(scanIds);
     const tplSet = new Set(templateIds);
     setScans((prev) => prev.filter((s) => !scanSet.has(s.id)));
@@ -372,15 +557,22 @@ function LjkStudioApp() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F6F9] text-[#0F172A] flex flex-col">
-      <TopBar user={user} onSignIn={handleSignIn} onSignOut={handleSignOut} />
+    <div className="min-h-[100dvh] bg-[#F4F6F9] text-[#0F172A] flex flex-col">
+      <TopBar
+        user={user}
+        isSyncing={isSyncing}
+        pendingSyncCount={pendingSyncCount}
+        onManualSync={() => void runCloudSync(user, true)}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+      />
 
-      <main className="flex-1 pb-20 md:pb-8">
+      <main className={`flex-1 ${isKeyboardOpen ? 'pb-6' : 'pb-20'} md:pb-8`}>
         {loadingData ? (
           <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-20 flex items-center justify-center">
             <div className="flex items-center gap-3 text-sm text-slate-600">
               <Loader2 className="w-5 h-5 animate-spin text-[#0284C7]" />
-              Memuat database perangkat...
+              Memuat data aplikasi...
             </div>
           </div>
         ) : (
@@ -406,7 +598,7 @@ function LjkStudioApp() {
                 templates={templates}
                 activeTemplateId={activeTemplateId}
                 scanElements={scanElements}
-                onSaveScanElements={handleSaveScanElements}
+                onOpenScanElements={() => navigateTo('scan_elements')}
                 onSelectActiveTemplate={setActiveTemplateId}
                 onOpenDirectAnswerKey={handleOpenDirectAnswerKey}
                 onEditTemplateKey={(tpl) => {
@@ -417,6 +609,17 @@ function LjkStudioApp() {
                 onBackPrevious={handleGoBackPrevious}
                 onReturnHome={handleGoHome}
                 onNavigate={handleNavigate}
+              />
+            )}
+
+            {currentView === 'scan_elements' && (
+              <ScanElementsEditor
+                scanElements={scanElements}
+                activeTemplateName={activeTemplate?.name || null}
+                onSaveScanElements={handleSaveScanElements}
+                onBack={handleGoBackPrevious}
+                onReturnHome={handleGoHome}
+                onGoToScan={() => navigateTo('scan_ljk')}
               />
             )}
 
@@ -499,13 +702,15 @@ function LjkStudioApp() {
         )}
       </main>
 
-      <MobileBottomNav
-        currentView={currentView}
-        onNavigate={handleNavigate}
-        onTriggerExport={handleTriggerExport}
-      />
+      {!isKeyboardOpen && (
+        <MobileBottomNav
+          currentView={currentView}
+          onNavigate={handleNavigate}
+          onTriggerExport={handleTriggerExport}
+        />
+      )}
 
-      <OfflineIndicator />
+      <OfflineIndicator isSignedIn={Boolean(user)} pendingSyncCount={pendingSyncCount} />
 
       <AnimatePresence>
         {globalSaveToast && (
@@ -514,7 +719,7 @@ function LjkStudioApp() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.96 }}
             transition={{ duration: 0.2 }}
-            className="no-print fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 z-50 bg-[#059669] text-white rounded-2xl px-4 py-3.5 shadow-lg border border-emerald-400/40 flex items-center justify-between gap-3 sm:max-w-md"
+            className="no-print fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 z-50 bg-[#059669] text-white rounded-2xl px-4 py-3 shadow-lg border border-emerald-400/40 flex items-center justify-between gap-3 sm:max-w-md"
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <CheckCircle2 className="w-5 h-5 shrink-0 text-white" />
@@ -526,7 +731,7 @@ function LjkStudioApp() {
               type="button"
               onClick={() => setGlobalSaveToast(null)}
               aria-label="Tutup pemberitahuan"
-              className="w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-xl hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

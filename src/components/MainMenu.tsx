@@ -34,7 +34,7 @@ export function MainMenu({
     {
       id: 'input-template',
       title: 'KONFIGURASI SCAN',
-      subtitle: 'Pilih elemen scan, komposisi soal, dan pilih kunci jawaban aktif',
+      subtitle: 'Kelola elemen scan, komposisi soal, dan pilih kunci jawaban aktif',
       cta: 'BUKA KONFIGURASI',
       icon: FilePlus2,
       cardClass:
@@ -48,7 +48,7 @@ export function MainMenu({
     {
       id: 'scan-ljk',
       title: 'SCAN LJK',
-      subtitle: 'Kamera pemindai & simpan nilai ke database perangkat',
+      subtitle: 'Kamera pemindai AI (online) & input manual cepat (offline)',
       cta: 'MULAI PEMINDAIAN',
       icon: Camera,
       cardClass:
@@ -76,7 +76,7 @@ export function MainMenu({
     {
       id: 'hapus-data',
       title: 'HAPUS DATA',
-      subtitle: 'Hapus permanen data perangkat dengan konfirmasi keamanan',
+      subtitle: 'Hapus permanen data di perangkat & cloud dengan konfirmasi',
       cta: 'BUKA PENGHAPUSAN',
       icon: Trash2,
       cardClass:
