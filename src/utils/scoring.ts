@@ -7,7 +7,17 @@ const NON_OPTION_WORDS = new Set([
   'NONE',
   'NULL',
   'TIDAK',
+  'ADA',
   'DIISI',
+  'ISI',
+  'BELUM',
+  'NIHIL',
+  'NOL',
+  'EMPTY',
+  'SKIP',
+  'LEWAT',
+  'HAPUS',
+  'CORET',
   'DAN',
   'ATAU',
   'SALAH',
@@ -15,6 +25,9 @@ const NON_OPTION_WORDS = new Set([
   'JAWABAN',
   'SISWA',
   'PILIH',
+  'PILIHAN',
+  'OPSI',
+  'SEMUA',
 ]);
 
 export function roundScore(val: number): number {

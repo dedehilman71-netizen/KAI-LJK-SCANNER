@@ -260,10 +260,14 @@ export function LjkScannerView({
   useEffect(() => {
     if (!activeTemplate) {
       setManualDraftAnswers([]);
+      setLatestScan(null);
+      setEditingIndex(null);
       return;
     }
     setManualClassName(activeTemplate.className || '');
     setManualDraftAnswers(Array.from({ length: activeTemplate.answerKey.length }, () => ''));
+    setLatestScan((prev) => (prev && prev.templateId !== activeTemplate.id ? null : prev));
+    setEditingIndex(null);
   }, [activeTemplate]);
 
   const startCamera = useCallback(async () => {
@@ -498,9 +502,8 @@ export function LjkScannerView({
     performScan(frame, 'image/jpeg', 'camera_manual');
   };
 
-  const handleBatchUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const list = Array.from(files);
+  const handleBatchUpload = async (list: File[]) => {
+    if (list.length === 0) return;
     for (let i = 0; i < list.length; i++) {
       const file = list[i];
       setBatchProgress(`Memindai berkas ${i + 1} dari ${list.length}: ${file.name}`);
@@ -581,12 +584,15 @@ export function LjkScannerView({
     newSelected: string,
     explicitCorrect?: boolean
   ) => {
-    if (!latestScan || !activeTemplate) return;
+    const scanTemplate =
+      templates.find((t) => t.id === latestScan?.templateId) || activeTemplate;
+    if (!latestScan || !scanTemplate) return;
+    const scanMaxGrade = getTemplateConfigMeta(scanTemplate).maxGrade;
     const rawEntries = latestScan.answers.map((ans, idx) => {
       if (idx === slotIndex) {
         return { selected: newSelected, explicitCorrect };
       }
-      const keyItem = activeTemplate.answerKey[idx];
+      const keyItem = scanTemplate.answerKey[idx];
       const qType = ans.questionType || keyItem?.type || 'PG';
       const pts = Number(keyItem?.points ?? 1) || 1;
       const autoEval = gradeAnswerAgainstKey({
@@ -602,14 +608,14 @@ export function LjkScannerView({
     });
 
     const regraded = gradeAllAnswers({
-      answerKey: activeTemplate.answerKey.map((k, idx) => ({
+      answerKey: scanTemplate.answerKey.map((k, idx) => ({
         ...k,
         answer: latestScan.answers[idx]?.correctAnswer ?? k.answer,
         type: latestScan.answers[idx]?.questionType ?? k.type,
       })),
       rawAnswers: rawEntries,
-      passingGradePercent: activeTemplate.passingGrade,
-      maxGrade: activeMaxGrade,
+      passingGradePercent: scanTemplate.passingGrade,
+      maxGrade: scanMaxGrade,
     });
 
     await updateScanResult(latestScan.id, {
@@ -695,7 +701,11 @@ export function LjkScannerView({
               type="file"
               accept="image/*"
               multiple
-              onChange={(e) => handleBatchUpload(e.target.files)}
+              onChange={(e) => {
+                const picked = e.target.files ? Array.from(e.target.files) : [];
+                e.target.value = '';
+                handleBatchUpload(picked);
+              }}
               className="hidden"
             />
           </label>
@@ -892,7 +902,7 @@ export function LjkScannerView({
                 {activeTemplate.answerKey.map((kItem, idx) => {
                   const val = manualDraftAnswers[idx] || '';
                   const qType = kItem.type || 'PG';
-                  const maxOpt = Math.min(12, kItem.optionsCount || activeTemplate.optionsCount || 5);
+                  const maxOpt = Math.min(26, kItem.optionsCount || activeTemplate.optionsCount || 5);
                   const letters = Array.from({ length: maxOpt }, (_, i) =>
                     String.fromCharCode(65 + i)
                   );
@@ -1199,7 +1209,7 @@ export function LjkScannerView({
                         {qType === 'PGK / MCMA' ? (
                           <div className="space-y-2">
                             <div className="flex flex-wrap gap-1.5">
-                              {letters.slice(0, 12).map((ltr) => {
+                              {letters.map((ltr) => {
                                 const active = selectedSet.has(ltr);
                                 return (
                                   <button
@@ -1285,7 +1295,7 @@ export function LjkScannerView({
                 Siap Memindai Lembar Jawaban
               </p>
               <p className="text-xs text-slate-500">
-                Hasil penilaian siswa akan muncul di sini dan langsung tersimpan ke database.
+                Hasil penilaian siswa akan muncul di sini dan langsung tersimpan ke database perangkat.
               </p>
             </div>
           )}

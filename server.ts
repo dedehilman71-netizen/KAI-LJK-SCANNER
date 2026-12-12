@@ -150,7 +150,17 @@ const NON_OPTION_WORDS = new Set([
   'NONE',
   'NULL',
   'TIDAK',
+  'ADA',
   'DIISI',
+  'ISI',
+  'BELUM',
+  'NIHIL',
+  'NOL',
+  'EMPTY',
+  'SKIP',
+  'LEWAT',
+  'HAPUS',
+  'CORET',
   'DAN',
   'ATAU',
   'SALAH',
@@ -158,6 +168,9 @@ const NON_OPTION_WORDS = new Set([
   'JAWABAN',
   'SISWA',
   'PILIH',
+  'PILIHAN',
+  'OPSI',
+  'SEMUA',
 ]);
 
 function roundScore(val: number): number {
@@ -813,7 +826,9 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
           missedNumbers.push(num);
         } else if (qType === 'PG') {
           const up = rawSelected.toUpperCase();
-          selectedDisplay = up === 'GANDA' ? 'GANDA' : up.replace(/[^A-Z]/g, '').slice(0, 1);
+          selectedDisplay = up.startsWith('GANDA')
+            ? 'GANDA'
+            : up.replace(/[^A-Z]/g, '').slice(0, 1);
           isCorrect = Boolean(correctAnsRaw && selectedDisplay === correctAnsRaw.toUpperCase());
           if (isCorrect) {
             correctCount += 1;
@@ -962,8 +977,8 @@ app.post('/api/scan-ljk', async (req: Request, res: Response) => {
       wrongCount,
       blankCount,
       totalQuestions: gradedAnswers.length,
-      earnedPoints: Math.round(earnedPoints * 10) / 10,
-      maxPoints: Math.round(maxPoints * 10) / 10,
+      earnedPoints: roundScore(earnedPoints),
+      maxPoints: roundScore(maxPoints),
       maxGrade,
       score,
       passed,

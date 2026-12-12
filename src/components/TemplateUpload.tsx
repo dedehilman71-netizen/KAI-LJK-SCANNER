@@ -48,6 +48,12 @@ export function TemplateUpload({ onBack, onReturnHome, onSaved }: TemplateUpload
 
   const handleFileChange = async (file: File | undefined) => {
     if (!file) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMsg(
+        'Perangkat sedang offline. Analisis berkas template otomatis memerlukan koneksi internet.'
+      );
+      return;
+    }
     setErrorMsg(null);
     setFileName(file.name);
     setIsAnalyzing(true);
@@ -129,7 +135,11 @@ export function TemplateUpload({ onBack, onReturnHome, onSaved }: TemplateUpload
         <input
           type="file"
           accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.xlsx,.xls,.csv,image/*,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          onChange={(e) => handleFileChange(e.target.files?.[0])}
+          onChange={(e) => {
+            const picked = e.target.files?.[0];
+            e.target.value = '';
+            handleFileChange(picked);
+          }}
           className="hidden"
         />
         <div className="mx-auto w-12 h-12 rounded-xl bg-sky-50 text-[#0284C7] flex items-center justify-center mb-3">

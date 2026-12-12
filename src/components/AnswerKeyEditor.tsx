@@ -199,7 +199,12 @@ export function AnswerKeyEditor({
   onReturnHome,
   onGoToScan,
 }: AnswerKeyEditorProps) {
-  const maxTemplateQuestions = isNewDirect ? 200 : Math.max(1, template.totalQuestions);
+  const isDirectComposition =
+    isNewDirect ||
+    (template.sourceType === 'builder' &&
+      template.sourceFormat === 'custom' &&
+      !template.layoutBlocks.some((b) => b.type === 'pilihan_bulatan'));
+  const maxTemplateQuestions = isDirectComposition ? 200 : Math.max(1, template.totalQuestions);
   const defaultTemplateOptions = Math.max(2, Math.min(26, template.optionsCount || 5));
   const initialMeta = getTemplateConfigMeta(template);
 
@@ -220,7 +225,7 @@ export function AnswerKeyEditor({
     className,
     semester,
     year,
-    fallback: isNewDirect ? 'Kunci Jawaban Baru' : template.name,
+    fallback: isDirectComposition ? 'Kunci Jawaban Baru' : template.name,
   });
 
   const [showTable, setShowTable] = useState(false);
@@ -273,8 +278,8 @@ export function AnswerKeyEditor({
           return sum + cnt * pts;
         }
         return sum + pts;
-      }, 0) * 10
-    ) / 10;
+      }, 0) * 100
+    ) / 100;
 
   const getRowOptionLetters = (row: AnswerKeyItem) => {
     const count = Math.max(
@@ -572,19 +577,28 @@ export function AnswerKeyEditor({
     const safeMaxGrade =
       Number.isFinite(maxGrade) && maxGrade > 0 ? Math.min(10000, maxGrade) : 100;
 
+    const sanitizedRows = rows.map((r) => ({
+      ...r,
+      points: Math.round(Math.max(0.5, Math.min(100, Number(r.points) || 1)) * 100) / 100,
+    }));
+    const safePassingGrade = Number.isFinite(Number(passingGrade))
+      ? Math.max(0, Math.min(100, Number(passingGrade)))
+      : 75;
+
     setIsSaving(true);
     setErrorMsg(null);
     setSavedSuccess(false);
     try {
-      await onSaveKey(template.id, rows, safeMaxGrade, {
+      await onSaveKey(template.id, sanitizedRows, safeMaxGrade, {
         name: autoLjkName,
         subject: subject.trim(),
         className: className.trim(),
         semester: semester.trim(),
         year: year.trim(),
-        passingGrade: Math.max(0, Math.min(100, Number(passingGrade) || 75)),
+        passingGrade: safePassingGrade,
         numberingMode,
       });
+      setRows(sanitizedRows);
       setSavedSuccess(true);
       setShowSavedToast(true);
     } catch (err) {
@@ -670,7 +684,7 @@ export function AnswerKeyEditor({
             {selectedSet.size > 0 && (
               <span>
                 {' '}
-                (Maks {Math.round(selectedSet.size * (Number(row.points) || 1) * 10) / 10})
+                (Maks {Math.round(selectedSet.size * (Number(row.points) || 1) * 100) / 100})
               </span>
             )}
           </span>
@@ -784,11 +798,11 @@ export function AnswerKeyEditor({
               </button>
               <span aria-hidden="true">·</span>
               <span>
-                {isNewDirect ? 'Komposisi Soal' : 'Pilih Soal'} · {autoLjkName}
+                {isDirectComposition ? 'Komposisi Soal' : 'Pilih Soal'} · {autoLjkName}
               </span>
             </div>
             <h1 className="mt-1 text-xl sm:text-2xl font-bold text-slate-900">
-              {isNewDirect ? 'Komposisi Soal' : 'Pilih Soal'}
+              {isDirectComposition ? 'Komposisi Soal' : 'Pilih Soal'}
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-slate-600">
               Lengkapi identitas ujian, tipe soal, jumlah soal, pilihan jawaban, dan skor sebelum mengisi kunci jawaban.
@@ -891,12 +905,12 @@ export function AnswerKeyEditor({
               <div>
                 <div className="text-[11px] text-slate-500">Jumlah Soal Dipilih</div>
                 <div className="text-lg font-bold text-[#0284C7]">
-                  {isNewDirect
+                  {isDirectComposition
                     ? `${totalAllocated} Soal`
                     : `${totalAllocated}/${maxTemplateQuestions} Soal`}
                 </div>
               </div>
-              {!isNewDirect && (
+              {!isDirectComposition && (
                 <div className="border-l border-slate-200 pl-4 sm:pl-5">
                   <div className="text-[11px] text-slate-500">Sisa Kuota</div>
                   <div className="text-lg font-bold text-slate-900">{remainingQuota}</div>
@@ -1405,9 +1419,22 @@ export function AnswerKeyEditor({
                       min={0.5}
                       max={100}
                       step={0.5}
-                      value={row.points}
-                      onChange={(e) =>
-                        updateRow(idx, { points: Math.max(0.5, Number(e.target.value) || 1) })
+                      value={row.points === 0 ? '' : row.points}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          updateRow(idx, { points: 0 });
+                          return;
+                        }
+                        const parsed = Number(raw);
+                        if (Number.isFinite(parsed)) {
+                          updateRow(idx, { points: Math.max(0, Math.min(100, parsed)) });
+                        }
+                      }}
+                      onBlur={() =>
+                        updateRow(idx, {
+                          points: Math.max(0.5, Math.min(100, Number(row.points) || 1)),
+                        })
                       }
                       className="w-20 px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-mono tabular-nums whitespace-nowrap"
                     />

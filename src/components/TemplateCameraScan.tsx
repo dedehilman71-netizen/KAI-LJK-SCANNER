@@ -78,6 +78,12 @@ export function TemplateCameraScan({ onBack, onReturnHome, onSaved }: TemplateCa
   }, []);
 
   const analyzeImageBase64 = async (dataUrl: string, mimeType = 'image/jpeg') => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMsg(
+        'Perangkat sedang offline. Pemindaian template dengan AI memerlukan koneksi internet.'
+      );
+      return;
+    }
     setIsScanning(true);
     setErrorMsg(null);
     setCapturedPreview(dataUrl);
@@ -174,7 +180,11 @@ export function TemplateCameraScan({ onBack, onReturnHome, onSaved }: TemplateCa
           <input
             type="file"
             accept="image/*"
-            onChange={(e) => handleFallbackUpload(e.target.files?.[0])}
+            onChange={(e) => {
+              const picked = e.target.files?.[0];
+              e.target.value = '';
+              handleFallbackUpload(picked);
+            }}
             className="hidden"
           />
         </label>

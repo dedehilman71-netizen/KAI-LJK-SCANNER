@@ -35,13 +35,17 @@ export function DeleteDataView({
   const [deletedSuccess, setDeletedSuccess] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const selectedTemplate = templates.find((t) => t.id === targetTemplateId) || null;
+  const selectedTemplate =
+    templates.find((t) => t.id === targetTemplateId) || templates[0] || null;
 
   const targetCounts = (() => {
     if (scope === 'scans_only') {
       return { scanIds: scans.map((s) => s.id), templateIds: [] as string[] };
     }
-    if (scope === 'single_template' && selectedTemplate) {
+    if (scope === 'single_template') {
+      if (!selectedTemplate) {
+        return { scanIds: [] as string[], templateIds: [] as string[] };
+      }
       return {
         scanIds: scans
           .filter((s) => s.templateId === selectedTemplate.id)
